@@ -369,7 +369,7 @@ def _inspected(name: str, box: dict[str, Any]) -> dict[str, Any]:
     seen.update({k: v for k, v in box.items() if k not in hidden})
     seen.update(name=name, state=box["status"], network=name)
     # "unlisted": no list of MCP servers, as T-07 met it after a daemon restart.
-    # It stays after a start: nothing shows that a start brings the list back.
+    # A start brings the list back, unless the value is "stays".
     if box.get("unlisted"):
         del seen["mcp_servers"]
     # "cold": not started yet, so sbx has no MCP gateway for it.
@@ -490,6 +490,8 @@ def _exec(
     if state["sandboxes"][name]["status"] != "running":
         state["sandboxes"][name]["status"] = "running"
         state["sandboxes"][name].pop("cold", None)
+        if state["sandboxes"][name].get("unlisted") != "stays":
+            state["sandboxes"][name].pop("unlisted", None)
         before = _sample("exec-started.stderr").replace("trial-c-run", name)
     if "no-such-command" in inner:
         return (127, "", _sample("err-nocmd.txt")), before

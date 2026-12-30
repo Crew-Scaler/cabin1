@@ -214,18 +214,26 @@ class GlobalTest(DefaultsCase):
 class McpListTest(DefaultsCase):
     """MCP servers, also where ``inspect`` gives no list of them (T-07)."""
 
+    def fresh(self, **sandbox: Any) -> None:
+        """Replace the project sandbox by one with these fields."""
+        self.records.clear()
+        for name in list(self.fake.sandboxes()):
+            self.fake.remove_sandbox(name)
+        self.project(**sandbox)
+
     def only_mcp(self) -> None:
-        """Expect exactly the MCP finding of the project sandbox."""
-        found = defaults.sandbox_findings(self.ctx, NAME)
-        self.assertEqual(self.effects(found), [("mcp-server", BLOCKED)])
+        """Expect exactly the MCP finding, also from the repeated checks."""
+        for look in (defaults.sandbox_findings, defaults.exposed):
+            found = look(self.ctx, NAME)
+            self.assertEqual(self.effects(found), [("mcp-server", BLOCKED)], look)
 
     def test_not_started_yet(self) -> None:
-        """No MCP gateway yet, so there is no MCP state to judge (T-07)."""
+        """Stopped before a first start: no gateway, no mode, none registered."""
         self.project(status="stopped", cold=True)
         self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
 
     def test_unreadable_mcp_state_blocks_otherwise(self) -> None:
-        """What cannot be seen fails, apart from a stopped one without gateway."""
+        """A list that is there has to be an empty one."""
         changes: tuple[dict[str, Any], ...] = (
             {"mcp_servers": None},
             {"status": "stopped", "mcp_servers": None},
@@ -234,34 +242,51 @@ class McpListTest(DefaultsCase):
         )
         for change in changes:
             with self.subTest(change=change):
-                self.records.clear()
-                for name in list(self.fake.sandboxes()):
-                    self.fake.remove_sandbox(name)
-                self.project(**change)
+                self.fresh(**change)
                 self.only_mcp()
 
-    def test_no_mcp_list_and_none_registered(self) -> None:
+    def test_no_mcp_list_while_stopped(self) -> None:
         """T-07: inspect said state stopped, mcp_gateway True, no mcp_servers."""
-        for status in ("stopped", "running"):
-            for mode in ("static", None):
-                with self.subTest(status=status, mode=mode):
-                    self.records.clear()
-                    for name in list(self.fake.sandboxes()):
-                        self.fake.remove_sandbox(name)
-                    self.project(status=status, mcp_mode=mode, unlisted=True)
-                    self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
-                    self.assertEqual(defaults.exposed(self.ctx, NAME), [])
+        for mode in ("static", None):
+            with self.subTest(mode=mode):
+                self.fresh(status="stopped", mcp_mode=mode, unlisted=True)
+                self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
+                self.assertEqual(defaults.exposed(self.ctx, NAME), [])
+
+    def test_no_mcp_list_unless_stopped(self) -> None:
+        """A sandbox that runs has to show its list, also with none registered."""
+        for status in ("running", "paused"):
+            with self.subTest(status=status):
+                self.fresh(status=status, unlisted=True)
+                self.only_mcp()
 
     def test_no_mcp_list_and_a_server_registered(self) -> None:
         """Then it may be loaded into the sandbox, so what is not seen fails."""
-        self.project(status="stopped", unlisted=True)
         self.fake.on("mcp", "ls", stdout="sample\n")
-        self.only_mcp()
+        for change in ({"unlisted": True}, {"cold": True}):
+            with self.subTest(change=change):
+                self.fresh(status="stopped", **change)
+                self.only_mcp()
 
     def test_no_mcp_list_in_a_sandbox_that_is_not_static(self) -> None:
-        """Code in such a sandbox can add servers itself."""
-        self.project(status="stopped", mcp_mode="dynamic", unlisted=True)
-        self.only_mcp()
+        """Code in such a sandbox may add servers itself."""
+        for mode in ("dynamic", "something-new"):
+            with self.subTest(mode=mode):
+                self.fresh(status="stopped", mcp_mode=mode, unlisted=True)
+                self.only_mcp()
+
+    def test_a_registry_that_cannot_be_read(self) -> None:
+        """A failing ``sbx mcp ls`` never counts as "no servers"."""
+        self.project(status="stopped", unlisted=True)
+        for fault in ({"exit": 1}, {"stdout": ""}):
+            with self.subTest(fault=fault):
+                self.fake.on("mcp", "ls", **fault)
+                with self.assertRaises(contract.CabinError):
+                    defaults.sandbox_findings(self.ctx, NAME)
+                with self.assertRaises(contract.CabinError):
+                    defaults.global_findings(self.ctx)
+                found = defaults.exposed(self.ctx, NAME)  # running work has to stop
+                self.assertEqual(self.effects(found), [("mcp-server", BLOCKED)])
 
     def test_the_mcp_finding_says_what_sbx_reported(self) -> None:
         """So that a refusal can be understood without the sandbox at hand."""

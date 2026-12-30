@@ -1025,16 +1025,70 @@ class StoppedSandboxTest(RecoveryCase):
         jobs = contract.paths().project(PROJECT) / "jobs"
         self.assertEqual(list(jobs.glob("*.json")), [])
 
+    def checking_often(self) -> None:
+        """Let a worker repeat its checks every second."""
+        limits = {**common.SHORT_LIMITS, "check_interval_s": 1}
+        config = {"format": contract.FORMAT, "limits": limits}
+        contract.paths().config.write_text(json.dumps(config), "utf-8")
+
+    def started(self, *argv: str) -> str:
+        """Start a job and return its id."""
+        result = self.made.run("run", "--project", PROJECT, "--", *argv)
+        data = jsoncheck.check(result.stdout, result.code)
+        self.assertEqual(result.code, 0, f"{data}\n{result.stderr}")
+        return str(data["job"]["id"])
+
     def test_run_without_an_mcp_list(self) -> None:
-        """The job runs and is not stopped by the worker's checks (T-07)."""
+        """The start brings the list back; the worker's checks pass (T-07)."""
         self.project()
+        self.checking_often()
         self.fake.set_sandbox(NAME, status="stopped", unlisted=True)
-        result = self.made.run("run", "--project", PROJECT, "--", "make")
+        self.fake.on("exec", contains="make", delay=4)
+        job = self.started("make")
+        self.made.settle()
+        self.assertEqual(self.job_record(job)["state"], "succeeded")
+        self.assertEqual(self.calls("stop"), [])
+        words = [call[0] for call in (c["argv"] for c in self.fake.calls())]
+        after = words[max(i for i, word in enumerate(words) if word == "exec") :]
+        self.assertIn("inspect", after)  # checked while the job ran
+
+    def test_a_job_whose_sandbox_loses_its_list(self) -> None:
+        """A running sandbox without a list counts as exposed."""
+        self.project()
+        self.checking_often()
+        self.fake.on("exec", contains="make", hang=True)
+        job = self.started("make")
+        self.fake.wait_for_call("make")
+        self.fake.set_sandbox(NAME, unlisted=True)
+        self.made.settle()
+        record = self.job_record(job)
+        self.assertEqual(record["state"], "failed", record)
+        self.assertIn("may have an MCP server", record["message"])
+        self.assertEqual(self.status(), "stopped")
+
+    def test_one_that_kept_running_through_a_daemon_restart(self) -> None:
+        """It has no list: it is stopped, started again and then used."""
+        self.project()
+        self.fake.set_sandbox(NAME, unlisted=True)
+        result = self.made.run("exec", "--project", PROJECT, "--", "make")
         data = jsoncheck.check(result.stdout, result.code)
         self.made.settle()
         self.assertEqual(result.code, 0, f"{data}\n{result.stderr}")
-        self.assertEqual(self.job_record(data["job"]["id"])["state"], "succeeded")
-        self.assertEqual(self.calls("stop"), [])
+        self.assertIn("was stopped at once", " ".join(data["warnings"]))
+        self.assertEqual(len([c for c in self.calls("exec") if "make" in c]), 1)
+        self.assertEqual(len(self.calls("stop")), 1)
+
+    def test_a_failing_registry_does_not_leave_one_running(self) -> None:
+        """One that runs without a list is stopped without asking the registry."""
+        self.project()
+        self.fake.set_sandbox(NAME, unlisted=True, ports=[{"host_port": 8000}])
+        self.fake.on("mcp", "ls", exit=1)
+        result = self.made.run("exec", "--project", PROJECT, "--", "make")
+        data = jsoncheck.check(result.stdout, result.code)
+        self.made.settle()
+        self.assertEqual(result.code, 10, f"{data}\n{result.stderr}")
+        self.assertEqual([c for c in self.calls("exec") if "make" in c], [])
+        self.assertEqual((len(self.calls("stop")), self.status()), (1, "stopped"))
 
     def test_run_before_a_first_start(self) -> None:
         """No MCP state until the sandbox is started; then it runs."""

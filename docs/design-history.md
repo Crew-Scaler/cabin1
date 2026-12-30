@@ -1,6 +1,6 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-30T13:14:20Z
+updated: 2026-12-30T14:44:25Z
 ---
 # Design history
 
@@ -8,7 +8,7 @@ Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 1
 
 ## Revision 12, 2026-12-30
 
-Approved by the owner's delegate: the first change at gate GD-2. The size limits and the `run --timeout` bound were asked for when S1.6 was resumed. The rest, including the bound for `exec --timeout`, came from reviews and tests and waits for gate G1.
+Approved by the owner's delegate: the first change at gate GD-2. The size limits and the `run --timeout` bound were asked for when S1.6 was resumed. That a running sandbox has to show its MCP server list was asked for after an independent review. The rest, including the bound for `exec --timeout`, came from reviews and tests and waits for gate G1.
 
 | Change | Reason | Sections |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ Approved by the owner's delegate: the first change at gate GD-2. The size limits
 | Job output and copied-out files have a size limit on the host | Both could fill the host disk | 9 |
 | `run --timeout` and `exec --timeout` cannot exceed the configured job timeout | Configuration can only tighten limits, but a caller could exceed this one | 9 |
 | Exposure is checked again after a sandbox starts | Live test T-61: a published port is hidden while the sandbox is stopped and returns at the next start | 6 |
-| Where `sbx inspect` gives no list of MCP servers, cabin1 decides by `sbx mcp ls` and the sandbox's MCP mode | Host test T-07: after a daemon restart cabin1 refused a stopped sandbox, and so would never start it | 6 |
+| Where `sbx inspect` gives no list of MCP servers, only a stopped sandbox is let through, by `sbx mcp ls` and its MCP mode; a running one has to show the list | Host test T-07: after a daemon restart cabin1 refused a stopped sandbox, and so would never start it. An independent review found the first fix wider than needed | 6 |
 | `cp --out` limits the number, depth and length of paths, and refuses hostile archive forms | Security review of the Core: a small archive could hang cabin1 or use all host memory | 9 |
 
 No new acceptance tests; unit tests cover the changes.

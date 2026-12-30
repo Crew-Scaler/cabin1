@@ -135,22 +135,28 @@ def global_findings(ctx: contract.Context) -> list[contract.Finding]:
 def _mcp_server_possible(client: sbx.Sbx, seen: Mapping[str, Any]) -> bool:
     """Tell whether an MCP server may be attached to the sandbox.
 
-    ``inspect`` leaves ``mcp_servers`` out when it has no list: T-07 met this after
-    a daemon restart, and it was seen during creation. A server has to be registered
-    on the host before it can be loaded, so then ``sbx mcp ls`` decides. Code in a
-    sandbox that is not static could add one itself.
+    ``inspect`` leaves ``mcp_servers`` out when it has no list: T-07 met this in a
+    stopped sandbox after a daemon restart, and it was seen during creation. Only a
+    stopped sandbox is let through then, and only while ``sbx mcp ls`` shows no
+    registered server: ``start_checked`` looks again once it runs, and then the
+    list has to be there. So a sandbox that kept running through a restart has to
+    be stopped. Code in a sandbox that is not static could add a server itself.
     """
     if "mcp_servers" in seen:
         return bool(seen["mcp_servers"] != [])
-    if seen.get("mcp_mode") not in (None, "static"):
+    if seen.get("state") != "stopped" or seen.get("mcp_mode") not in (None, "static"):
         return True
     return bool(client.mcp_servers())
 
 
 def _surface(
-    client: sbx.Sbx, name: str, seen: Mapping[str, Any]
+    client: sbx.Sbx, name: str, seen: Mapping[str, Any], *, running_work: bool = False
 ) -> list[contract.Finding]:
-    """Check mounts, ports and MCP servers. What cannot be seen fails."""
+    """Check mounts, ports and MCP servers. What cannot be seen fails.
+
+    For ``running_work``, an MCP registry that cannot be read is a finding and
+    raises nothing, so that the work is stopped and the other findings are kept.
+    """
     found = []
     if seen.get("host_mounts") != [] or seen.get("runtime_mounts") != []:
         found.append(
@@ -161,7 +167,13 @@ def _surface(
         found.append(
             _finding("published-port", f"Sandbox {name} has a published port.", name)
         )
-    if _mcp_server_possible(client, seen):
+    try:
+        possible, problem = _mcp_server_possible(client, seen), ""
+    except contract.CabinError as error:
+        if not running_work:
+            raise
+        possible, problem = True, f" {error.message}"
+    if possible:
         servers = seen.get("mcp_servers", "not reported")
         if isinstance(servers, list):
             servers = f"{len(servers)} listed"
@@ -170,6 +182,7 @@ def _surface(
             f"mcp_mode {seen.get('mcp_mode', 'not reported')}, mcp_servers {servers}"
         )
         message = f"Sandbox {name} may have an MCP server (sbx inspect: {reported})."
+        message += problem
         found.append(_finding("mcp-server", message, name))
     return found
 
@@ -366,7 +379,8 @@ def exposed(
     seen = client.inspect(name)
     if seen is None:
         return []
-    found = _surface(client, name, seen) + _forwarding(client, name)
+    found = _surface(client, name, seen, running_work=True)
+    found += _forwarding(client, name)
     if not install:
         found += _own_deny_missing(name, client.policy_rules(name))
     return found

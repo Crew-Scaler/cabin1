@@ -596,11 +596,26 @@ class StoppedSandboxTest(Host):
         self.assertEqual(self.stops(), 0)
 
     def test_no_mcp_list_after_a_daemon_restart(self) -> None:
-        """Also none once it runs: none is registered, so it is used (T-07)."""
+        """The start brings the list back, and it is used (T-07)."""
         self.env.fake.set_sandbox(SANDBOX, unlisted=True)
         self.exec("make")
         self.assertEqual(len(self.commands()), 1)
         self.assertEqual(self.stops(), 0)
+
+    def test_no_mcp_list_that_a_start_does_not_bring_back(self) -> None:
+        """Once it runs, the list has to be there."""
+        self.env.fake.set_sandbox(SANDBOX, unlisted="stays")
+        data = self.run_cabin1("exec", "--project", PROJECT, "--", "make", code=8)
+        self.assertEqual([f["check"] for f in data["findings"]], ["mcp-server"])
+        self.assertEqual(self.commands(), [])
+        self.assertEqual((self.stops(), self.status()), (1, "stopped"))
+
+    def test_a_failing_registry_runs_nothing(self) -> None:
+        """Also in a sandbox that shows no list."""
+        self.env.fake.set_sandbox(SANDBOX, unlisted=True)
+        self.env.fake.on("mcp", "ls", exit=1)
+        self.run_cabin1("exec", "--project", PROJECT, "--", "make", code=10)
+        self.assertEqual(self.commands(), [])
 
     def test_one_not_started_before(self) -> None:
         """sbx inspect then has no MCP state; the start brings it."""

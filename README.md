@@ -148,6 +148,10 @@ published ports or MCP servers, that SSH agent forwarding is off and that the
 network is denied. It refuses with exit code 8 when a check fails, and stops a
 sandbox that has become exposed while in use.
 
+After `sbx daemon restart`, a sandbox that was still running no longer has its
+MCP servers listed by `sbx`. The next command that uses it stops it and starts
+it again, and a job that was running in it ends.
+
 It is a guardrail, **not a boundary against an agent that controls your user
 account**: such an agent can call `sbx` directly. `sbx` is pre-1.0, and the sandbox
 user has passwordless `sudo` inside its VM. See the
