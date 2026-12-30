@@ -161,9 +161,9 @@ class PreparedHostTest(SetupCase):
         for name in (
             "bin/cabin1",
             "lib/cabin1/contract.py",
-            "share/cabin1/limits.json",
-            "share/cabin1/policy.json",
-            "share/cabin1/images.lock",
+            "share/limits.json",
+            "share/policy.json",
+            "share/images.lock",
         ):
             self.assertEqual(
                 files[name],
@@ -351,7 +351,7 @@ class InstallCase(SetupCase):
         self.others: tuple[Path, ...] = ()
         self.path = f"{self.local / 'bin'}:/usr/bin:/bin"
         source = self.local / "source"
-        for name in ("bin/cabin1", "lib/cabin1/one.py", "share/cabin1/x.json"):
+        for name in ("bin/cabin1", "lib/cabin1/one.py", "share/x.json"):
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_text(f"# {name}\n", "utf-8")
         self.source = source

@@ -518,7 +518,7 @@ class SharedTest(unittest.TestCase):
 
     def test_data_files(self) -> None:
         """The data formats that several units rely on."""
-        limits = json.loads((kit.REPO / "share/cabin1/limits.json").read_text("utf-8"))
+        limits = json.loads((kit.REPO / "share/limits.json").read_text("utf-8"))
         self.assertEqual(limits["format"], contract.FORMAT)
         parsed = contract.Limits.from_json(limits)
         self.assertEqual(
@@ -539,14 +539,14 @@ class SharedTest(unittest.TestCase):
 
     def test_limits_of_host_files(self) -> None:
         """Job output is 64 MiB a stream, copying out 1 GiB."""
-        data = json.loads((kit.REPO / "share/cabin1/limits.json").read_text("utf-8"))
+        data = json.loads((kit.REPO / "share/limits.json").read_text("utf-8"))
         parsed = contract.Limits.from_json(data)
         self.assertEqual(parsed.job_output_max_bytes, 64 * 2**20)
         self.assertEqual(parsed.copy_out_max_bytes, 2**30)
 
     def test_images_lock(self) -> None:
         """The shipped file names one image; earlier ones may be listed."""
-        text = (kit.REPO / "share/cabin1/images.lock").read_text("utf-8")
+        text = (kit.REPO / "share/images.lock").read_text("utf-8")
         shipped = contract.parse_images(json.loads(text))["shell"]
         self.assertEqual(shipped.earlier, ())
         self.assertTrue(shipped.lists(shipped.digest))

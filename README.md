@@ -7,9 +7,8 @@ mounted into it, and it has no network access.
 
 ## Status
 
-Early development. The first phase ("Core") is built and under review: you can
-create a sandbox, run commands and background jobs in it, copy files in and out,
-and stop it.
+Early development. The first phase ("Core") is built: you can create a sandbox,
+run commands and background jobs in it, copy files in and out, and stop it.
 
 **Not built yet:** seeding a project from a repository, installing dependencies,
 backups, removing a sandbox, and publishing results with owner approval. The
@@ -118,7 +117,7 @@ data.
 
 ## Limits
 
-Defaults are in [share/cabin1/limits.json](share/cabin1/limits.json). Among them:
+Defaults are in [share/limits.json](share/limits.json). Among them:
 
 | Limit | Default |
 | --- | --- |

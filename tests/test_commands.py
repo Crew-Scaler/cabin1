@@ -253,9 +253,7 @@ class LimitsFileTest(unittest.TestCase):
 
     def test_short_limits_are_tighter(self) -> None:
         """The tests only shorten limits."""
-        shipped = json.loads(
-            (common.REPO / "share/cabin1/limits.json").read_text("utf-8")
-        )
+        shipped = json.loads((common.REPO / "share/limits.json").read_text("utf-8"))
         for name, value in common.SHORT_LIMITS.items():
             self.assertLessEqual(value, shipped[name], name)
 

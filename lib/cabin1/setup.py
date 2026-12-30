@@ -5,7 +5,7 @@ defaults that may be applied without the owner, looks for the pinned image and
 installs cabin1 itself as one release unit. It never replaces an installed sbx,
 never removes a rule and never restarts the daemon.
 
-The releases of sbx are named in ``share/cabin1/policy.json``, per platform
+The releases of sbx are named in ``share/policy.json``, per platform
 such as ``darwin-arm64``: ``version``, ``archive`` and ``checksums`` (addresses
 below ``RELEASES``), ``app`` (the signed app in the archive) and ``binary``
 (sbx inside the app). Without an entry, cabin1 installs nothing.
@@ -48,7 +48,7 @@ _MAX_DOWNLOAD = 2 * 1024**3
 _TOOL_TIMEOUT_S = 120
 _SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 _FORWARDING = "ssh.agentForwardingEnabled"
-_RELEASE_PATTERNS = ("bin/cabin1", "lib/cabin1/*.py", "share/cabin1/*")
+_RELEASE_PATTERNS = ("bin/cabin1", "lib/cabin1/*.py", "share/*")
 # Checks of the release, which the release step settles.
 _RELEASE_CHECKS = frozenset({"install-record", "release-files", "release-source"})
 

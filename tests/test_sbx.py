@@ -31,7 +31,7 @@ SIGNED_OUT = "error: not signed in\n  try: sbx login\n"
 
 def shipped_limits(**changes: int) -> contract.Limits:
     """Return the shipped limits with shorter waits."""
-    data = json.loads((kit.REPO / "share" / "cabin1" / "limits.json").read_text())
+    data = json.loads((kit.REPO / "share" / "limits.json").read_text())
     values = {"sbx_retry_wait_s": 0, "sbx_kill_after_s": 1, **changes}
     return dataclasses.replace(contract.Limits.from_json(data), **values)
 

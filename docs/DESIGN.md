@@ -1,6 +1,6 @@
 # cabin1 design: agent sandboxes on local Docker Sandboxes
 
-Status: design draft, revision 12, 2026-12-30 (earlier images for existing projects, size limits on host files, and a fixed upper bound for job time). Changes per revision are in [design-history.md](design-history.md). Phase 1 (Core, section 18) is built and under review; the later phases are not built yet, so parts of this document describe planned behaviour.
+Status: design draft, revision 13, 2026-12-30 (the data files moved up to `share/`). Changes per revision are in [design-history.md](design-history.md). Phase 1 (Core, section 18) is built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
 Scope: an interim stack on a macOS 14 or later host with Apple silicon, used until a dedicated host with stronger isolation is set up. Other platforms are added after testing.
 Runtime: local Docker Sandboxes (`sbx`) only. This revision replaces the earlier design based on hardened `runc` containers.
 Repository: `Crew-Scaler/cabin1` (public). This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
@@ -592,7 +592,7 @@ cabin1/
     AGENT_GUIDE.md
   bin/
     cabin1               the command (Python 3.12, standard library)
-  share/cabin1/          policy lists, limits, images.lock
+  share/                 policy lists, limits, images.lock
   integrations/          optional extension points, off by default
   tests/
     acceptance.sh

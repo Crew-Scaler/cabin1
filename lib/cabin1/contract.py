@@ -609,13 +609,13 @@ class Finding:
 
 def share_dir() -> Path:
     """Return the data folder of the installed release."""
-    return Path(__file__).resolve().parents[2] / "share" / "cabin1"
+    return Path(__file__).resolve().parents[2] / "share"
 
 
 @dataclass(frozen=True)
 # pylint: disable-next=too-many-instance-attributes  # one for each limit
 class Limits:
-    """``share/cabin1/limits.json``. C1 loads it with the owner configuration."""
+    """``share/limits.json``. C1 loads it with the owner configuration."""
 
     cpus: int
     memory_gib: int
@@ -659,7 +659,7 @@ class Limits:
 
 @dataclass(frozen=True)
 class ImagePin:
-    """A pinned image of ``share/cabin1/images.lock``.
+    """A pinned image of ``share/images.lock``.
 
     ``digest`` is for new sandboxes; existing project sandboxes may still use
     one of ``earlier``.
@@ -718,7 +718,7 @@ def image_pin(name: str = "shell") -> ImagePin:
 
 
 def load_policy() -> dict[str, Any]:
-    """Return ``share/cabin1/policy.json``."""
+    """Return ``share/policy.json``."""
     path = share_dir() / "policy.json"
     policy: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     if policy.get("format") != FORMAT:

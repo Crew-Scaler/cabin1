@@ -23,7 +23,7 @@ from kit.env import Env, capture
 from cabin1 import contract, state
 
 SHIPPED = contract.Limits.from_json(
-    json.loads((kit.REPO / "share/cabin1/limits.json").read_text("utf-8"))
+    json.loads((kit.REPO / "share/limits.json").read_text("utf-8"))
 )
 # Contents that are not a state file of any format.
 DAMAGE = (

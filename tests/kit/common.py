@@ -62,7 +62,7 @@ def project_record(
 
 def release_data(folder: Path, digest: str = "", earlier: tuple[str, ...] = ()) -> None:
     """Copy the data files of the release, with another ``images.lock``."""
-    shutil.copytree(REPO / "share" / "cabin1", folder, dirs_exist_ok=True)
+    shutil.copytree(REPO / "share", folder, dirs_exist_ok=True)
     path = folder / "images.lock"
     data = json.loads(path.read_text("utf-8"))
     image = data["images"]["shell"]

@@ -1,14 +1,22 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-30T14:44:25Z
+updated: 2026-12-30T16:22:54Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
 
+## Revision 13, 2026-12-30
+
+Asked for by the user after gate G1.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| The data files are in `share/`, no longer in `share/cabin1/` | The repeated folder name added nothing. `lib/cabin1/` stays, as it is the Python package name | 15 |
+
 ## Revision 12, 2026-12-30
 
-Approved by the owner's delegate: the first change at gate GD-2. The size limits and the `run --timeout` bound were asked for when S1.6 was resumed. That a running sandbox has to show its MCP server list was asked for after an independent review. The rest, including the bound for `exec --timeout`, came from reviews and tests and waits for gate G1.
+Approved by the owner's delegate: the first change at gate GD-2. The size limits and the `run --timeout` bound were asked for when S1.6 was resumed. That a running sandbox has to show its MCP server list was asked for after an independent review. The rest, including the bound for `exec --timeout`, came from reviews and tests and was approved at gate G1.
 
 | Change | Reason | Sections |
 | --- | --- | --- |

@@ -452,7 +452,7 @@ class ReleaseTest(DoctorCase):
         for name, change in (
             ("lib/cabin1/state.py", lambda p: p.write_text("#\n", "utf-8")),
             ("lib/cabin1/planted.py", lambda p: p.write_text("#\n", "utf-8")),
-            ("share/cabin1/limits.json", lambda p: p.unlink()),
+            ("share/limits.json", lambda p: p.unlink()),
         ):
             with self.subTest(name=name):
                 made = env.Env()
