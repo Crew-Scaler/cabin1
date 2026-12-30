@@ -85,6 +85,42 @@ class Outcome:
         return self.code != 0 and f"sandbox '{name}' not found" in self.errors
 
 
+class TooMuch(contract.CabinError):
+    """sbx wrote more than a ``Capped`` file takes; the call was ended."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            contract.Exit.REFUSED,
+            f"sbx sent more than {limit} bytes.",
+            next=contract.ASK_OWNER,
+        )
+
+
+class Capped:
+    """A file that takes at most ``limit`` bytes of what sbx writes.
+
+    sbx writes into a pipe, so the count is made here and the file never holds
+    more. ``fileno`` is that of the file, for a runner that writes to it
+    directly, as the tests do; what it writes is not counted.
+    """
+
+    def __init__(self, file: BinaryIO, limit: int) -> None:
+        self.file = file
+        self.limit = limit
+        self.total = 0
+
+    def write(self, data: bytes) -> int:
+        """Write what still fits; raise ``TooMuch`` for more."""
+        self.total += len(data)
+        if self.total > self.limit:
+            raise TooMuch(self.limit)
+        return self.file.write(data)
+
+    def fileno(self) -> int:
+        """Return the descriptor of the file."""
+        return self.file.fileno()
+
+
 def _descriptor(stream: IO[bytes]) -> int | None:
     try:
         return stream.fileno()
@@ -181,6 +217,13 @@ def _follow(
         pipes.turn()
 
 
+def _end(process: subprocess.Popen[bytes], kill_after_s: int) -> None:
+    """Send SIGTERM; the caller sends SIGKILL if that did not end it in time."""
+    process.terminate()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(kill_after_s)
+
+
 def communicate(
     process: subprocess.Popen[bytes],
     source: Iterator[bytes],
@@ -201,6 +244,9 @@ def communicate(
                 if pipe:
                     pipes.read_from(pipe, sink)
             return _follow(process, pipes, limit_s, kill_after_s)
+        except TooMuch:
+            _end(process, kill_after_s)
+            raise
         finally:
             if process.poll() is None:
                 process.kill()
@@ -268,6 +314,8 @@ def output(
     """Return what the process gets as stdout and what takes what a pipe gives."""
     if stream is None:
         return subprocess.PIPE, keep.add
+    if isinstance(stream, Capped):
+        return subprocess.PIPE, stream.write
     number = _descriptor(stream)
     if number is None:
         return subprocess.PIPE, stream.write

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from kit import env, fakesbx, jsoncheck, processes
+from kit import common, env, fakesbx, jsoncheck, processes
 
 from cabin1 import contract, create, defaults, locks, operations, recovery, sbx, state
 
@@ -31,6 +31,8 @@ RECOVERY_STEPS = ("recover", "recreate")
 # An image that images.lock no longer pins, or never did.
 OTHER_DIGEST = "sha256:" + "0" * 64
 HUGE = 10**9
+# In the state folder: the data files of a release that a test changed.
+RELEASE = "release-share"
 # The rows of the table in design section 8.
 NPM = {
     f"npm_config_{name}": value
@@ -99,6 +101,10 @@ class CreateCase(unittest.TestCase):
         self.made.clear_trace()
         self.made.run(*ARGV, stop_at=step)
         self.assertTrue(self.made.killed.exists(), f"{step} was not reached")
+
+    def pinned(self) -> str:
+        """Return the image digest of the shipped release."""
+        return contract.image_pin().digest
 
     def record_path(self, project: str = PROJECT) -> Path:
         """Where the project record is."""
@@ -276,6 +282,17 @@ class ExistingTest(CreateCase):
         self.assertIn("image", data["warnings"][0])
         self.assertEqual(self.calls("rm"), [])
 
+    def test_listed_earlier_image(self) -> None:
+        """An existing project keeps its listed image and is reported stale."""
+        self.create()
+        common.release_data(
+            self.made.state / RELEASE, "sha256:" + "3" * 64, (self.pinned(),)
+        )
+        data = self.create()
+        self.assertEqual((data["stale"], data["created"]), (True, False), data)
+        self.assertIn("image", data["warnings"][0])
+        self.assertEqual((len(self.calls("create")), self.calls("rm")), (1, []))
+
     def test_replaced_image_is_refused(self) -> None:
         """Not the image that was recorded: exit code 8, not stale."""
         self.create()
@@ -397,6 +414,19 @@ class InterruptionTest(CreateCase):
         data = self.create()
         self.assertEqual(data["sandbox_id"], self.box()["id"])
         self.assertEqual(self.calls("rm"), [])
+
+    def test_a_sandbox_being_made_gets_the_current_image(self) -> None:
+        """A listed earlier image does not complete an interrupted create."""
+        self.killed("verify")
+        first = self.box()["id"]
+        current = "sha256:" + "3" * 64
+        common.release_data(self.made.state / RELEASE, current, (self.pinned(),))
+        data = self.create()
+        self.assertNotEqual(data["sandbox_id"], first)
+        self.assertIs(data["stale"], False, data)
+        self.assertEqual(self.box()["image_digest"], current)
+        self.assertEqual(self.record()["image_digest"], current)
+        self.assertEqual(len(self.calls("rm")), 1)
 
     def test_replaced_sandbox_is_not_removed(self) -> None:
         """Only the recorded ID may be removed."""
@@ -606,4 +636,7 @@ if __name__ == "__main__":
     recovery.stop_sandbox = stop_sandbox
     operations.stop_sandbox = stop_sandbox
     recovery.prepare = prepare
+    changed_release = contract.state_root() / RELEASE
+    if changed_release.is_dir():
+        contract.share_dir = lambda: changed_release
     sys.exit(contract.main(sys.argv[1:]))

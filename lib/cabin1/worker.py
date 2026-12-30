@@ -12,6 +12,9 @@ temporary file, so that ``start`` raises the worker's own error. For a task,
 the worker puts the fields of its error into ``data["error"]`` of the job
 record, and warnings that came after the start into ``data["warnings"]``.
 
+The output of a ``run`` job goes through ``joboutput``, which bounds its files.
+A job whose output passes the limit is ended as ``failed``.
+
 The files beside a job record are described in ``jobrecords``, whose ``job``,
 ``jobs`` and ``cancel`` are offered here as well.
 """
@@ -36,6 +39,7 @@ from cabin1 import (
     contract,
     defaults,
     execute,
+    joboutput,
     jobrecords,
     locks,
     operations,
@@ -375,12 +379,6 @@ def _awake(ctx: contract.Context) -> Iterator[None]:
             helper.wait(timeout=10)
 
 
-def _new_output(path: Path) -> BinaryIO:
-    """Create an output file that only the owner can read."""
-    number = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    return os.fdopen(number, "wb")
-
-
 def _find_task(name: str | None) -> Task:
     for tasks in contract.declared("TASKS"):
         if name in tasks:
@@ -422,6 +420,7 @@ class _Worker:
         self.limits: contract.Limits
         self.client: sbx.Sbx
         self.record: contract.JobRecord
+        self.output: joboutput.Output | None = None  # of a ``run`` job
 
     # --- Report -------------------------------------------------------------
 
@@ -552,13 +551,16 @@ class _Worker:
                 self.request["timeout_s"] + self.limits.job_inner_grace_s,
                 self.limits.inner_kill_after_s,
             )
+            self.output = joboutput.Output(
+                [self._output("stdout"), self._output("stderr")],
+                self.limits.job_output_max_bytes,
+                jobrecords.side_file(self.path, ".cut"),
+            )
+            out, err = self.output.writers
             try:
-                with _new_output(self._output("stdout")) as out, _new_output(
-                    self._output("stderr")
-                ) as err:
-                    session = self.client.start(
-                        self.sandbox, command, stdin=None, stdout=out, stderr=err
-                    )
+                session = self.client.start(
+                    self.sandbox, command, stdin=None, stdout=out, stderr=err
+                )
             except contract.CabinError as error:
                 failure = error  # nothing runs, so nothing is left to recover
                 self._write_end(_End(contract.JobState.FAILED, error.message))
@@ -591,6 +593,8 @@ class _Worker:
     ) -> None:
         """Report the start, watch the work and record how it ended."""
         try:
+            if self.output:
+                self.output.started()
             started()
             self.report()
             self._close(work, self._watch(work, watch, deadline), given)
@@ -625,6 +629,9 @@ class _Worker:
                     "The job reached its deadline.",
                     stop=True,
                 )
+            end = self._output_failed()
+            if end:
+                return end
             if check.expired():
                 end = self._exposure()
                 if end:
@@ -661,6 +668,29 @@ class _Worker:
             )
         message = "sbx could not run the command." if code == 125 else None
         return _End(contract.JobState.FAILED, message, code)
+
+    def _passed(self, stream: str) -> str:
+        """Say which stream was too long for the host."""
+        limit = self.limits.job_output_max_bytes
+        return f"its {stream} passed job_output_max_bytes ({limit} bytes)"
+
+    def _unwritten(self) -> str | None:
+        """Say why output could not be written, if it could not."""
+        if self.output is None or self.output.error is None:
+            return None
+        return f"The output of the job could not be written: {self.output.error}"
+
+    def _output_failed(self) -> _End | None:
+        """End a job whose output is too long or cannot be written."""
+        message = self._unwritten()
+        if self.output and self.output.cut:
+            message = message or (
+                f"The job was ended because {self._passed(self.output.cut)}; "
+                "redirect the output to a file in the sandbox."
+            )
+        if message is None:
+            return None
+        return _End(contract.JobState.FAILED, message, stop=True)
 
     def _exposure(self) -> _End | None:
         """Repeat the exposure check; work that cannot be checked is ended."""
@@ -717,18 +747,30 @@ class _Worker:
 
     def _write_end(self, end: _End) -> None:
         """Write the result, then drop the files that only a live job needs."""
+        # The session has ended, so this finishes the output files.
+        cut = self.output.close() if self.output else None
+        message = end.message
+        if cut and message is None:  # for example it ended before it was noticed
+            message = (
+                f"Only its beginning and end are kept, as {self._passed(cut)}; "
+                "redirect the output to a file in the sandbox."
+            )
+        unwritten = self._unwritten()
+        if unwritten and unwritten not in (message or ""):
+            message = f"{message} {unwritten}" if message else unwritten
         sizes = [
             path.stat().st_size
             for path in map(self._output, ("stdout", "stderr"))
             if path.exists()
         ]
         self.record["state"] = end.state.value
-        self.record["message"] = end.message
+        self.record["message"] = message
         self.record["exit_code"] = end.exit_code
         self.record["ended_at"] = contract.timestamp()
-        self.record["truncated"] = any(n > self.limits.output_bytes for n in sizes)
+        shown_cut = any(n > self.limits.output_bytes for n in sizes)
+        self.record["truncated"] = bool(cut) or shown_cut
         state.write_record(self.path, self.record)
-        for suffix in (".cancel", ".lock"):
+        for suffix in (".cancel", ".cut", ".lock"):
             jobrecords.side_file(self.path, suffix).unlink(missing_ok=True)
 
     def _settle(self, wait_s: float) -> None:

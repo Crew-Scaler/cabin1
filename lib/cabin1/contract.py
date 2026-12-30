@@ -625,6 +625,8 @@ class Limits:
     job_timeout_s: int
     job_wait_max_s: int
     output_bytes: int
+    job_output_max_bytes: int
+    copy_out_max_bytes: int
     sbx_timeout_s: int
     sbx_kill_after_s: int
     sbx_attempts: int
@@ -653,23 +655,62 @@ class Limits:
 
 @dataclass(frozen=True)
 class ImagePin:
-    """A pinned image of ``share/cabin1/images.lock``."""
+    """A pinned image of ``share/cabin1/images.lock``.
+
+    ``digest`` is for new sandboxes; existing project sandboxes may still use
+    one of ``earlier``.
+    """
 
     reference: str
     digest: str
+    earlier: tuple[str, ...] = ()
 
     @property
     def ref(self) -> str:
         """The value for ``sbx create -t``."""
         return f"{self.reference}@{self.digest}"
 
+    def lists(self, digest: object) -> bool:
+        """Tell whether a sandbox may have this image at all."""
+        return digest == self.digest or digest in self.earlier
+
+
+_DIGEST = r"sha256:[0-9a-f]{64}"
+_REFERENCE = r"[^\s@]+"
+
+
+def _matches(value: object, pattern: str) -> bool:
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def _image(name: str, entry: Any) -> ImagePin:
+    what = f"images.lock entry {name}"
+    needed = {"reference", "digest"}
+    _require(isinstance(entry, dict), what)
+    _require(needed <= set(entry) <= needed | {"earlier"}, what)
+    reference, digest = entry["reference"], entry["digest"]
+    earlier = entry.get("earlier", [])
+    _require(_matches(reference, _REFERENCE), what)
+    _require(isinstance(earlier, list), what)
+    listed = [digest, *earlier]
+    _require(all(_matches(item, _DIGEST) for item in listed), what)
+    _require(len(set(listed)) == len(listed), what)
+    return ImagePin(reference, digest, tuple(earlier))
+
+
+def parse_images(data: Any) -> dict[str, ImagePin]:
+    """Read the content of ``images.lock``; refuse anything it cannot hold."""
+    keys = {"format", "images"}
+    _require(isinstance(data, dict) and set(data) == keys, "images.lock")
+    _require(data["format"] == FORMAT, "images.lock format")
+    _require(isinstance(data["images"], dict), "images.lock images")
+    return {name: _image(name, entry) for name, entry in data["images"].items()}
+
 
 def image_pin(name: str = "shell") -> ImagePin:
     """Return a pinned image."""
-    data = json.loads((share_dir() / "images.lock").read_text(encoding="utf-8"))
-    _require(data.get("format") == FORMAT, "images.lock format")
-    image = data["images"][name]
-    return ImagePin(image["reference"], image["digest"])
+    text = (share_dir() / "images.lock").read_text(encoding="utf-8")
+    return parse_images(json.loads(text))[name]
 
 
 def load_policy() -> dict[str, Any]:

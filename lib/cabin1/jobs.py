@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import shutil
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from cabin1 import contract, execute, state, worker
@@ -69,7 +70,8 @@ def _full(record: contract.JobRecord, limits: contract.Limits) -> dict[str, Any]
     out, err, cut = worker.output(project, record["id"], limits.output_bytes)
     if record["kind"] == contract.JobKind.RUN.value:
         err = _without_started(err, contract.sandbox_name(project))
-    found = {**_summary(record), "stdout": out, "stderr": err, "truncated": cut}
+    truncated = cut or record["truncated"]  # also what was cut on the host
+    found = {**_summary(record), "stdout": out, "stderr": err, "truncated": truncated}
     data = dict(record["data"])
     for name in ("error", "warnings"):
         if name in data:
@@ -128,6 +130,16 @@ def _require_disk(limits: contract.Limits) -> None:
         )
 
 
+def _too_long(project: str, maximum: int, argv: Sequence[str]) -> contract.CabinError:
+    """Refuse a ``--timeout`` above the configured job timeout."""
+    again = ["cabin1", "run", "--project", project, "--timeout", str(maximum)]
+    return contract.CabinError(
+        contract.Exit.INVALID,
+        f"--timeout may be at most {maximum} seconds, the configured job_timeout_s.",
+        next=shlex.join([*again, "--", *argv]),
+    )
+
+
 def _run(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
     # Before the worker, which would make lock files for an unknown project. The
@@ -135,12 +147,15 @@ def _run(ctx: contract.Context) -> dict[str, Any]:
     if project not in state.list_projects():
         raise _unknown(project)
     limits = state.load_limits()
+    timeout_s: int = ctx.args["timeout"] or limits.job_timeout_s
+    if timeout_s > limits.job_timeout_s:
+        raise _too_long(project, limits.job_timeout_s, ctx.args["argv"])
     _require_disk(limits)
     record = worker.start(
         ctx,
         project,
         contract.JobKind.RUN,
-        timeout_s=ctx.args["timeout"] or limits.job_timeout_s,
+        timeout_s=timeout_s,
         argv=ctx.args["argv"],
     )
     return {
@@ -197,14 +212,15 @@ def _write_lost(ctx: contract.Context, project: str, job_id: str) -> bool:
             {
                 **found,
                 "ended_at": contract.timestamp(),
-                "truncated": any(
+                "truncated": found["truncated"]
+                or any(
                     item.stat().st_size > limit for item in outputs if item.exists()
                 ),
             },
         )
         ctx.did_change()
     # The files that only a live job needs.
-    for suffix in (".cancel", ".lock"):
+    for suffix in (".cancel", ".cut", ".lock"):
         path.with_suffix(suffix).unlink(missing_ok=True)
     return unwritten
 

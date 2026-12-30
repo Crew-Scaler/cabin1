@@ -791,6 +791,17 @@ class LostJobTest(RecoveryCase):
         output = contract.paths().job_output(PROJECT, item, "stdout")
         self.assertEqual(output.read_text("utf-8"), "half")
 
+    def test_cut_output_stays_marked(self) -> None:
+        """What the worker marked as cut is in the record of the lost job."""
+        self.project()
+        item = self.job()
+        mark = contract.paths().job(PROJECT, item).with_suffix(".cut")
+        mark.touch()
+        self.prepare()
+        record = self.job_record(item)
+        self.assertEqual((record["state"], record["truncated"]), ("lost", True))
+        self.assertFalse(mark.exists())
+
     def test_a_live_job_is_not_touched(self) -> None:
         """T-58: ``repair`` and ``exec`` leave a running job alone."""
         self.project()

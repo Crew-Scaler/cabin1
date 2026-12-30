@@ -482,6 +482,20 @@ class LimitsTest(StateTest):
         )
         self.assertEqual(state.load_limits(), SHIPPED)
 
+    def test_output_sizes_can_only_be_tightened(self) -> None:
+        """The limits of job output and of copying out (design 9)."""
+        names = ("job_output_max_bytes", "copy_out_max_bytes")
+        self.configure({"limits": {name: 2**50 for name in names}})
+        self.assertEqual(state.load_limits(), SHIPPED)
+        self.configure({"limits": {name: 1000 for name in names}})
+        limits = state.load_limits()
+        for name in names:
+            self.assertEqual(getattr(limits, name), 1000, name)
+        for name in names:
+            self.configure({"limits": {name: 0}})
+            with self.assertRaises(contract.CabinError):
+                state.load_limits()
+
     def test_invalid_configuration(self) -> None:
         """Unknown names, wrong values and values that lift a limit are refused."""
         cases: tuple[Any, ...] = (

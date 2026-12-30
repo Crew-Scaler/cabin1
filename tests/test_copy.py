@@ -16,13 +16,14 @@ import subprocess  # nosec B404  # runs the sandbox side scripts
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from unittest import mock
 
-from test_execute import PROJECT, SANDBOX, Host
+from test_execute import PROJECT, SANDBOX, Host, configure
 
 from cabin1 import contract, copy, execute, paths, sbx
 
@@ -315,6 +316,95 @@ class ReceiveTest(Local):
         self.assertEqual(self.names(self.host), [])
 
 
+class CopyOutLimitTest(Local):
+    """``copy_out_max_bytes`` holds for the transfer and for what is in it."""
+
+    LIMIT = 100_000
+
+    def setUp(self) -> None:
+        super().setUp()
+        configure(self.env, copy_out_max_bytes=self.LIMIT)
+        self.ctx = self.context()
+
+    def receive(self, source: str) -> list[str]:
+        """Copy out of the sandbox into a new name."""
+        path = PurePosixPath(source)
+        return copy.receive_files(self.ctx, SANDBOX, path, self.host / "out")
+
+    def too_large(self, source: str) -> None:
+        """8, nothing written and nothing reported as changed."""
+        error = self.refused(lambda: self.receive(source), contract.Exit.REFUSED)
+        self.assertIn("copy_out_max_bytes", error.message)
+        self.assertIn(str(self.LIMIT), error.message)
+        self.assertEqual(error.next, "cabin1 exec --project t-1 -- ls -la")
+        self.assertIs(self.ctx.changed, contract.Changed.NO)
+        self.assertEqual(self.names(self.host), [])
+
+    def sparse(self, *sizes: int) -> None:
+        """Let the sandbox send files that declare these sizes with one byte."""
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            top = tarfile.TarInfo(".")
+            top.type = tarfile.DIRTYPE
+            tar.addfile(top)
+            for number, size in enumerate(sizes):
+                info = tarfile.TarInfo(f"./f{number}")
+                info.size = 1
+                info.pax_headers = {
+                    "GNU.sparse.map": "0,1",
+                    "GNU.sparse.size": str(size),
+                }
+                tar.addfile(info, io.BytesIO(b"x"))
+        content = data.getvalue()
+        self.assertLess(len(content), self.LIMIT)
+
+        def answer(stdout: BinaryIO | None) -> sbx.Completed:
+            if stdout is None:
+                self.fail("the output is not redirected")
+            stdout.write(content)
+            return sbx.Completed(0)
+
+        self.answer = answer
+
+    def test_the_transfer(self) -> None:
+        """What passes the limit is not kept, and no stop is left pending."""
+
+        def answer(stdout: BinaryIO | None) -> sbx.Completed:
+            if stdout is None:
+                self.fail("the output is not redirected")
+            for _ in range(100):
+                stdout.write(b"x" * 10_000)
+            self.fail("the transfer went on")
+
+        self.answer = answer
+        self.too_large("a")
+        # Only the script that packs was cut off, which changes nothing.
+        self.assertIsNone(execute.pending_stop(PROJECT))
+
+    def test_sparse_files(self) -> None:
+        """The declared size of a sparse file is what counts."""
+        self.sparse(10_000_000)
+        self.too_large("d")
+
+    def test_sparse_files_together(self) -> None:
+        """The total counts, not one file."""
+        self.sparse(60_000, 60_000)
+        self.too_large("d")
+
+    def test_a_negative_size(self) -> None:
+        """A negative size cannot make room for a large file."""
+        self.sparse(10_000_000, -9_950_000)
+        error = self.refused(lambda: self.receive("d"), contract.Exit.COMMAND_FAILED)
+        self.assertIn("negative size", error.message)
+        self.assertEqual(self.names(self.host), [])
+
+    def test_sparse_files_within_the_limit(self) -> None:
+        """Up to the limit they are written in full."""
+        self.sparse(60_000, 40_000)
+        self.assertEqual(self.receive("d"), ["f0", "f1"])
+        self.assertEqual((self.host / "out" / "f0").stat().st_size, 60_000)
+
+
 def sent_back(text: str, folder: bool = False) -> str:
     """Return what a sandbox sends, as the replaced sbx prints it.
 
@@ -431,6 +521,25 @@ class CommandTest(CommandHost):
         self.assertIn("cannot write", data["stderr"])
         self.assertEqual(data["next"], "cabin1 exec --project t-1 -- ls -la")
         self.assertEqual(self.markers(), [])
+
+    def test_copy_out_over_the_limit(self) -> None:
+        """The transfer is ended while it streams, and nothing is written."""
+        configure(self.env, copy_out_max_bytes=20_000, exec_timeout_s=20)
+        self.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # The replaced sbx goes on for ever: only ending it lets the command end.
+        self.script(stdout="x" * 500_000, hang=True)
+        began = time.monotonic()
+        data = self.cp("--out", "a", "--to", "got", code=8)
+        self.assertLess(time.monotonic() - began, 18)
+        self.assertEqual(data["changed"], "no", data)
+        self.assertIn("copy_out_max_bytes", data["message"])
+        self.assertIn("20000", data["message"])
+        self.assertEqual(data["next"], "cabin1 exec --project t-1 -- ls -la")
+        self.assertEqual(list(self.staging.iterdir()), [])
+        self.assertIs(data["cleanup_pending"], False)
+        self.assertEqual(self.stops(), 0)
+        self.assertEqual(self.markers(), [])
+        self.env.settle()
 
     def test_killed_caller(self) -> None:
         """The marker leads to a pending stop."""

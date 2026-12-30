@@ -25,6 +25,10 @@ from cabin1 import contract, sbxrun
 
 _T = TypeVar("_T")
 
+# A file for ``run`` that ends the command when it sends too much, and the error.
+Capped = sbxrun.Capped
+TooMuch = sbxrun.TooMuch
+
 # The limit for answers that are parsed; output_bytes is for untrusted output.
 _PARSE_BYTES = 8 * 1024 * 1024
 _STATUS = "cabin1 status --json"

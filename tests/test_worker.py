@@ -79,6 +79,7 @@ _DEFAULTS: dict[str, Any] = {
     "ls_fails": False,
     "settle_fails": False,
     "kill_at": "",
+    "hold": False,  # the session does not look at anything yet
     "limits": {},
 }
 
@@ -155,6 +156,9 @@ class FakeSession:
         end = time.monotonic() + (timeout_s or 0)
         while True:
             control = self.world.read()
+            if control["hold"]:
+                time.sleep(0.01)
+                continue
             if control["stopped"]:
                 return 137
             if control["exit"] is not None:
@@ -984,6 +988,108 @@ class RunEndTest(WorkerCase):
         record = self.start()
         self.world.set(exit=0)
         self.assertTrue(self.ended(record)["truncated"])
+
+
+class OutputLimitTest(WorkerCase):
+    """The host files of a job never pass ``job_output_max_bytes``."""
+
+    limit = 1000
+    BIG = "H" * 600 + "m" * 300_000 + "T" * 600
+
+    def start_big(self, **control: Any) -> contract.JobRecord:
+        """Start a job that has written much more than the limit."""
+        limits = {"job_output_max_bytes": self.limit}
+        self.world.set(limits=limits, **{"out": self.BIG, **control})
+        return self.start()
+
+    def stored(self, record: contract.JobRecord, stream: str = "stdout") -> bytes:
+        """Return an output file of a job."""
+        return (self.jobs_folder() / f"{record['id']}.{stream}").read_bytes()
+
+    def bounded(self, record: contract.JobRecord, stream: str = "stdout") -> None:
+        """The file is within the limit and keeps the beginning and the end."""
+        content = self.stored(record, stream)
+        self.assertLessEqual(len(content), self.limit)
+        self.assertGreater(len(content), self.limit - 100)
+        self.assertTrue(content.startswith(b"H" * 400), content[:40])
+        self.assertTrue(content.endswith(b"T" * 400), content[-40:])
+        self.assertIn(b"bytes cut", content)
+
+    def left_over(self) -> list[str]:
+        """Return the files of jobs other than records and output."""
+        kept = (".json", ".stdout", ".stderr", ".prev")
+        return [p.name for p in self.jobs_folder().iterdir() if p.suffix not in kept]
+
+    def test_a_job_past_the_limit_fails_and_is_stopped(self) -> None:
+        """The reason and what to do instead are in the message."""
+        done = self.ended(self.start_big())
+        self.assertEqual((done["state"], done["truncated"]), ("failed", True))
+        self.assertIn("job_output_max_bytes", done["message"] or "")
+        self.assertIn("stdout", done["message"] or "")
+        self.assertIn("file in the sandbox", done["message"] or "")
+        self.assertEqual(self.stops(), 1)
+        self.bounded(done)
+        self.assertEqual(self.left_over(), [])
+
+    def test_each_stream_has_the_limit(self) -> None:
+        """stderr is bounded as stdout is."""
+        done = self.ended(self.start_big(out="small\n", err=self.BIG))
+        self.assertEqual(done["state"], "failed")
+        self.assertIn("stderr", done["message"] or "")
+        self.assertEqual(self.stored(done), b"small\n")
+        self.bounded(done, "stderr")
+
+    def test_output_at_the_limit_is_kept_whole(self) -> None:
+        """Only more than the limit is too much."""
+        text = "x" * self.limit
+        done = self.ended(self.start_big(out=text, err=text, exit=0))
+        self.assertEqual((done["state"], done["truncated"]), ("succeeded", False))
+        self.assertEqual(self.stored(done), text.encode())
+        self.assertEqual(self.stored(done, "stderr"), text.encode())
+
+    def test_succeeded_between_two_polls(self) -> None:
+        """What has ended is not ended again, but its file is cut."""
+        done = self.ended(self.start_big(exit=0))
+        self.assertEqual((done["state"], done["exit_code"]), ("succeeded", 0))
+        self.assertTrue(done["truncated"])
+        self.assertIn("job_output_max_bytes", done["message"] or "")
+        self.assertEqual(self.stops(), 0)
+        self.bounded(done)
+
+    def test_timed_out(self) -> None:
+        """The deadline gives the state; the file is cut."""
+        record = self.start_big(hold=True)
+        self.clock.advance(3601)
+        self.world.set(hold=False)
+        done = self.ended(record)
+        self.assertEqual((done["state"], done["truncated"]), ("timed_out", True))
+        self.bounded(done)
+
+    def test_cancelled(self) -> None:
+        """A cancel gives the state; the file is cut."""
+        record = self.start_big(hold=True)
+        (self.jobs_folder() / f"{record['id']}.cancel").touch()
+        self.world.set(hold=False)
+        done = self.ended(record)
+        self.assertEqual((done["state"], done["truncated"]), ("cancelled", True))
+        self.bounded(done)
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_killed_worker(self) -> None:
+        """Without its worker the file is bounded already and marked as cut."""
+        record = self.start_big(hold=True)
+        os.kill(record["worker_pid"] or 0, signal.SIGKILL)
+        self.reap()
+        done = self.read(record)
+        self.assertEqual((done["state"], done["truncated"]), ("lost", True))
+        self.bounded(done)
+
+    def test_a_very_small_limit(self) -> None:
+        """Without room for a note, the beginning and the end fill the limit."""
+        self.limit = 10
+        done = self.ended(self.start_big())
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(self.stored(done), b"HHHHHTTTTT")
 
 
 class ExposureTest(WorkerCase):

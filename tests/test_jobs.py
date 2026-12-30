@@ -254,6 +254,12 @@ class JobTest(HostCase):
             self.fail("the job is gone")
         self.assertEqual(jobs.describe(ctx, record), self.show()["job"])
 
+    def test_output_cut_on_the_host_is_reported(self) -> None:
+        """``truncated`` also says what was cut before anything was read."""
+        self.write_job(truncated=True)
+        self.write_output("j1", "stdout", b"begin end\n")
+        self.assertIs(self.show()["job"]["truncated"], True)
+
     def test_unknown_job(self) -> None:
         """An unknown job gives 4 and points to the list."""
         data = self.show(job_id="j9")
@@ -462,6 +468,26 @@ class RunTest(HostCase):
         self.run_job()
         self.assertEqual(self.started[0]["timeout_s"], 600)
 
+    def test_timeout_above_the_maximum(self) -> None:
+        """2 before a worker starts, with the maximum; nothing is clamped."""
+        data = self.run_job("--timeout", "3601")
+        self.assertEqual((data["exit_code"], data["changed"]), (2, "no"), data)
+        self.assertIn("3600", data["message"])
+        self.assertEqual(
+            data["next"], "cabin1 run --project t-1 --timeout 3600 -- make -j 2"
+        )
+        self.assertEqual(self.started, [])
+
+    def test_owner_maximum_of_timeout(self) -> None:
+        """The configured job timeout is the maximum, and may be asked for."""
+        self.limits(job_timeout_s=600)
+        data = self.run_job("--timeout", "601")
+        self.assertEqual(data["exit_code"], 2, data)
+        self.assertIn("600", data["message"])
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.run_job("--timeout", "600")["exit_code"], 0)
+        self.assertEqual(self.started[0]["timeout_s"], 600)
+
     def test_unknown_project(self) -> None:
         """An unknown project gives 4 before anything is made for it."""
         data = self.run_job(project="t-none")
@@ -549,6 +575,16 @@ class RecoveryTest(HostCase):
         self.assertFalse(path.with_suffix(".lock").exists())
         self.assertFalse(path.with_suffix(".cancel").exists())
         self.assertEqual(operations.unfinished(PROJECT, []), [])
+
+    def test_lost_job_with_cut_output(self) -> None:
+        """The mark of the worker stays in the record, then it is removed."""
+        path = self.write_job(job_state="running")
+        self.write_output("j1", "stdout", b"begin end\n")
+        path.with_suffix(".cut").touch()
+        self.interrupt("j1")
+        self.settle()
+        self.assertIs(self.stored(path)["truncated"], True)
+        self.assertFalse(path.with_suffix(".cut").exists())
 
     def test_recorded_end_is_kept(self) -> None:
         """A result that the worker still wrote stays as it is."""
@@ -640,6 +676,19 @@ class WorkerRunTest(unittest.TestCase):
         self.assertIn("started", stored)  # the line that sbx printed is there
         # The declared steps of both commands, for the interruption tests.
         self.assertEqual(self.env.steps_reached(), ["record", "start", "read"])
+        self.env.settle()
+
+    def test_output_past_the_limit(self) -> None:
+        """Through the real sbx client: failed, stopped, and the file bounded."""
+        config = {"format": 1, "limits": {"job_output_max_bytes": 1000}}
+        (self.env.state / "config.json").write_text(json.dumps(config), "utf-8")
+        self.env.fake.on("exec", stdout="x" * 500_000, hang=True)
+        first = self.run_job()["job"]["id"]
+        job = self.show(first, "--wait", "30")
+        self.assertEqual((job["state"], job["truncated"]), ("failed", True), job)
+        self.assertIn("job_output_max_bytes", job["message"])
+        self.assertLessEqual((self.folder / f"{first}.stdout").stat().st_size, 1000)
+        self.assertEqual(self.env.fake.sandboxes()[SANDBOX]["status"], "stopped")
         self.env.settle()
 
     def test_second_run_then_deadline(self) -> None:

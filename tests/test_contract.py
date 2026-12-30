@@ -537,6 +537,65 @@ class SharedTest(unittest.TestCase):
         self.assertRegex(pin.digest, r"^sha256:[0-9a-f]{64}$")
         self.assertEqual(pin.ref, f"{pin.reference}@{pin.digest}")
 
+    def test_limits_of_host_files(self) -> None:
+        """Job output is 64 MiB a stream, copying out 1 GiB."""
+        data = json.loads((kit.REPO / "share/cabin1/limits.json").read_text("utf-8"))
+        parsed = contract.Limits.from_json(data)
+        self.assertEqual(parsed.job_output_max_bytes, 64 * 2**20)
+        self.assertEqual(parsed.copy_out_max_bytes, 2**30)
+
+    def test_images_lock(self) -> None:
+        """The shipped file names one image; earlier ones may be listed."""
+        text = (kit.REPO / "share/cabin1/images.lock").read_text("utf-8")
+        shipped = contract.parse_images(json.loads(text))["shell"]
+        self.assertEqual(shipped.earlier, ())
+        self.assertTrue(shipped.lists(shipped.digest))
+        old = "sha256:" + "1" * 64
+        data = json.loads(text)
+        data["images"]["shell"]["earlier"] = [old]
+        pin = contract.parse_images(data)["shell"]
+        self.assertEqual((pin.digest, pin.earlier), (shipped.digest, (old,)))
+        self.assertTrue(pin.lists(old))
+        self.assertFalse(pin.lists("sha256:" + "2" * 64))
+        self.assertFalse(pin.lists(None))
+
+    def test_malformed_images_lock(self) -> None:
+        """Every entry is checked; nothing unknown is passed over."""
+        good = {"reference": "a.example/b:c", "digest": "sha256:" + "0" * 64}
+        old = "sha256:" + "1" * 64
+        entries: tuple[Any, ...] = (
+            [],
+            {"reference": good["reference"]},
+            {"digest": good["digest"]},
+            {**good, "surprise": 1},
+            {**good, "reference": ""},
+            {**good, "reference": "a b"},
+            {**good, "reference": "a@sha256:x"},
+            {**good, "reference": 1},
+            {**good, "digest": "sha256:" + "0" * 63},
+            {**good, "digest": "sha256:" + "G" * 64},
+            {**good, "digest": None},
+            {**good, "earlier": old},
+            {**good, "earlier": None},
+            {**good, "earlier": [1]},
+            {**good, "earlier": [{"digest": old}]},
+            {**good, "earlier": ["sha256:short"]},
+            {**good, "earlier": [old + "\n"]},
+            {**good, "earlier": [old, old]},
+            {**good, "earlier": [good["digest"]]},
+        )
+        files: list[Any] = [{"format": 1, "images": {"shell": e}} for e in entries]
+        files += [
+            [],
+            {"format": 2, "images": {"shell": good}},
+            {"format": 1},
+            {"format": 1, "images": []},
+            {"format": 1, "images": {"shell": good}, "surprise": 1},
+        ]
+        for data in files:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                contract.parse_images(data)
+
     def test_records_have_a_format(self) -> None:
         """Every shared record carries the format version."""
         for record in (

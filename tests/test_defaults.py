@@ -14,7 +14,7 @@ from typing import Any
 from unittest import mock
 
 import test_sbx
-from kit import env
+from kit import common, env
 
 from cabin1 import contract, defaults, operations, state
 
@@ -106,6 +106,7 @@ class DefaultsCase(unittest.TestCase):
             "project": project,
             "sandbox": name,
             "sandbox_id": ident,
+            "image_digest": contract.image_pin().digest,
             "cpus": 2,
             "memory_gib": 4,
             "stuck": None,
@@ -252,6 +253,33 @@ class SandboxTest(DefaultsCase):
         self.fake.add_rule(name, "**", "deny")
         found = defaults.sandbox_findings(self.ctx, name)
         self.assertEqual(self.effects(found), [("resources", BLOCKED)])
+
+    def test_earlier_images(self) -> None:
+        """Accepted only if listed and the one recorded for the project."""
+        current = contract.image_pin().digest
+        old, withdrawn = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+        release = self.made.tmp / "release-share"
+        common.release_data(release, earlier=(old,))
+        cases = (
+            (old, old, True),
+            (current, current, True),
+            (old, current, False),
+            (current, old, False),
+            (withdrawn, withdrawn, False),
+            (withdrawn, old, False),
+        )
+        with mock.patch.object(contract, "share_dir", lambda: release):
+            for seen, recorded, accepted in cases:
+                with self.subTest(seen=seen, recorded=recorded):
+                    self.records.clear()
+                    for name in list(self.fake.sandboxes()):
+                        self.fake.remove_sandbox(name)
+                    self.project(image_digest=seen)
+                    self.records["t-1"]["image_digest"] = recorded
+                    if accepted:
+                        self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
+                    else:
+                        self.only("image")
 
     def test_missing_deny_rule(self) -> None:
         """Repaired; a deny rule with methods does not count."""

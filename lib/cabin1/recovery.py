@@ -234,7 +234,7 @@ def _lost_jobs(
             ctx.changing()
             state.write_record(path, job)
             ctx.did_change()
-            for suffix in (".lock", ".cancel"):
+            for suffix in (".lock", ".cancel", ".cut"):
                 path.with_suffix(suffix).unlink(missing_ok=True)
             done.append(
                 f"Job {job['id']} of project {project} is lost: its worker ended."

@@ -29,7 +29,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, NoReturn
+from typing import Any, BinaryIO, NoReturn, cast
 
 from cabin1 import contract, execute, paths, sbx, state
 
@@ -98,6 +98,19 @@ def _unreadable(sandbox: str, why: str) -> contract.CabinError:
     return contract.CabinError(
         contract.Exit.COMMAND_FAILED,
         f"The sandbox sent {why}; nothing was written.",
+        next=execute.look(project) if project else contract.ASK_OWNER,
+    )
+
+
+class _TooLarge(contract.CabinError):
+    """What the sandbox sends is larger than the owner allows."""
+
+
+def _too_large(sandbox: str, what: str, limit: int) -> _TooLarge:
+    project = contract.project_of(sandbox)
+    return _TooLarge(
+        contract.Exit.REFUSED,
+        f"Nothing was written: {what} more than copy_out_max_bytes ({limit} bytes).",
         next=execute.look(project) if project else contract.ASK_OWNER,
     )
 
@@ -590,8 +603,24 @@ def _export_file(
     return [source_name], path
 
 
+def _check_size(sandbox: str, archive: tarfile.TarFile, limit: int) -> None:
+    """Refuse files that would take more than ``limit`` bytes on the host.
+
+    A sparse file declares its full size, which is what gets written.
+    """
+    sizes = [info.size for info in archive.getmembers() if info.isreg()]
+    if any(size < 0 for size in sizes):
+        raise _unreadable(sandbox, "a file of negative size")
+    if sum(sizes) > limit:
+        raise _too_large(sandbox, "the unpacked files are together", limit)
+
+
 def _write_export(
-    sandbox: str, source: PurePosixPath, data: BinaryIO, target: _Target
+    sandbox: str,
+    source: PurePosixPath,
+    data: BinaryIO,
+    target: _Target,
+    limit: int,
 ) -> tuple[list[str], Path]:
     """Check the whole archive, then write it; return the files and the path."""
     archive, top = _members(sandbox, data)
@@ -606,6 +635,7 @@ def _write_export(
         )
         if found:
             _unsafe(found)
+        _check_size(sandbox, archive, limit)
         if top.isreg():
             return _export_file(archive, top, target, source.name, sandbox)
         _check_folder_target(target)
@@ -619,14 +649,26 @@ def _receive(
     place: Callable[[], contextlib.AbstractContextManager[_Target]],
 ) -> tuple[list[str], Path]:
     """Fetch from the sandbox, then open the destination and write it."""
-    with tempfile.TemporaryFile() as data:
-        _step(ctx, "copy")
-        pack = ["python3", "-c", _PACK, str(source)]
-        _run(ctx, sandbox, pack, stdout=data, missing=f"There is no {source}.")
-        data.seek(0)
-        _step(ctx, "rename")
-        with place() as target:
-            return _write_export(sandbox, source, data, target)
+    limit = state.load_limits().copy_out_max_bytes
+    before = ctx.changed
+    try:
+        with tempfile.TemporaryFile() as data:
+            _step(ctx, "copy")
+            pack = ["python3", "-c", _PACK, str(source)]
+            capped = cast(BinaryIO, sbx.Capped(data, limit))
+            missing = f"There is no {source}."
+            try:
+                _run(ctx, sandbox, pack, stdout=capped, missing=missing)
+            except sbx.TooMuch as error:
+                what = "the transfer from the sandbox is"
+                raise _too_large(sandbox, what, limit) from error
+            data.seek(0)
+            _step(ctx, "rename")
+            with place() as target:
+                return _write_export(sandbox, source, data, target, limit)
+    except _TooLarge:
+        ctx.changed = before  # the sandbox was only read, the host not written
+        raise
 
 
 def receive_files(

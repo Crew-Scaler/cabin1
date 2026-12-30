@@ -255,7 +255,11 @@ def _fixed_at_creation(
                 "resources", f"Sandbox {name} has other CPU or memory limits.", name
             )
         )
-    if seen.get("image_digest") != contract.image_pin().digest:
+    # A project keeps the image it was made with, as long as that one is listed.
+    pin = contract.image_pin()
+    wanted = record["image_digest"] if record else pin.digest
+    digest = seen.get("image_digest")
+    if digest != wanted or not pin.lists(digest):
         found.append(
             _finding("image", f"Sandbox {name} does not use the pinned image.", name)
         )

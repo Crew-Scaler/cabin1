@@ -6,7 +6,9 @@ import contextlib
 import dataclasses
 import io
 import json
+import shutil
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from kit import REPO, jsoncheck, processes, snapshot
@@ -56,6 +58,17 @@ def project_record(
     )
     record.update(changes)  # type: ignore[typeddict-item]
     return record
+
+
+def release_data(folder: Path, digest: str = "", earlier: tuple[str, ...] = ()) -> None:
+    """Copy the data files of the release, with another ``images.lock``."""
+    shutil.copytree(REPO / "share" / "cabin1", folder, dirs_exist_ok=True)
+    path = folder / "images.lock"
+    data = json.loads(path.read_text("utf-8"))
+    image = data["images"]["shell"]
+    image["digest"] = digest or image["digest"]
+    image["earlier"] = list(earlier)
+    path.write_text(json.dumps(data), "utf-8")
 
 
 def example_argv(env: Env, command: contract.Command) -> list[str]:

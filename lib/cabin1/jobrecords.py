@@ -1,9 +1,10 @@
 """Job records and cancelling (unit C4).
 
 Beside a job record ``ID.json``, ``ID.lock`` is locked while its worker lives,
-so a ``running`` record without that lock is ``lost``, and ``ID.cancel`` asks
-the worker to end the job. ``recovery`` looks at jobs and cancels them, and the
-worker calls ``recovery``, so this is below both.
+so a ``running`` record without that lock is ``lost``, ``ID.cancel`` asks the
+worker to end the job, and ``ID.cut`` says that output passed its limit
+(``joboutput``). ``recovery`` looks at jobs and cancels them, and the worker
+calls ``recovery``, so this is below both.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ def job(project: str, job_id: str, warnings: list[str]) -> contract.JobRecord | 
             **record,
             "state": contract.JobState.LOST.value,
             "message": "The worker ended without recording a result.",
+            "truncated": record["truncated"] or side_file(path, ".cut").exists(),
         }
     return cast("contract.JobRecord | None", record)
 

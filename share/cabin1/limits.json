@@ -9,6 +9,8 @@
   "job_timeout_s": 3600,
   "job_wait_max_s": 90,
   "output_bytes": 1048576,
+  "job_output_max_bytes": 67108864,
+  "copy_out_max_bytes": 1073741824,
   "sbx_timeout_s": 60,
   "sbx_kill_after_s": 5,
   "sbx_attempts": 3,

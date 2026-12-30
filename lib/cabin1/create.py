@@ -402,7 +402,9 @@ def _recover(ctx: contract.Context, operation: contract.OperationRecord) -> list
         if entry.id != record["sandbox_id"]:
             return [f"Sandbox {name} is not the one cabin1 created; it was left."]
         complete = entry.status in ("running", "stopped")
-        if complete and not defaults.sandbox_findings(ctx, name):
+        # A sandbox that is being made has the current image, not an earlier one.
+        current = record["image_digest"] == contract.image_pin().digest
+        if complete and current and not defaults.sandbox_findings(ctx, name):
             return [f"The sandbox of project {project} is complete and was kept."]
     _make_again(ctx, project, entry is not None, limits)
     return [
