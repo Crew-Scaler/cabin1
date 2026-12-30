@@ -1025,8 +1025,19 @@ class StoppedSandboxTest(RecoveryCase):
         jobs = contract.paths().project(PROJECT) / "jobs"
         self.assertEqual(list(jobs.glob("*.json")), [])
 
-    def test_run_after_a_daemon_restart(self) -> None:
-        """No MCP state until the sandbox is started again; then it runs (T-07)."""
+    def test_run_without_an_mcp_list(self) -> None:
+        """The job runs and is not stopped by the worker's checks (T-07)."""
+        self.project()
+        self.fake.set_sandbox(NAME, status="stopped", unlisted=True)
+        result = self.made.run("run", "--project", PROJECT, "--", "make")
+        data = jsoncheck.check(result.stdout, result.code)
+        self.made.settle()
+        self.assertEqual(result.code, 0, f"{data}\n{result.stderr}")
+        self.assertEqual(self.job_record(data["job"]["id"])["state"], "succeeded")
+        self.assertEqual(self.calls("stop"), [])
+
+    def test_run_before_a_first_start(self) -> None:
+        """No MCP state until the sandbox is started; then it runs."""
         self.project()
         self.fake.set_sandbox(NAME, status="stopped", cold=True)
         result = self.made.run("run", "--project", PROJECT, "--", "make")

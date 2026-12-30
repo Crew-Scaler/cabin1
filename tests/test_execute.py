@@ -595,8 +595,15 @@ class StoppedSandboxTest(Host):
         self.assertEqual(len(self.commands()), 1)
         self.assertEqual(self.stops(), 0)
 
-    def test_one_not_started_since_a_daemon_restart(self) -> None:
-        """sbx inspect then has no MCP state; the start brings it (T-07)."""
+    def test_no_mcp_list_after_a_daemon_restart(self) -> None:
+        """Also none once it runs: none is registered, so it is used (T-07)."""
+        self.env.fake.set_sandbox(SANDBOX, unlisted=True)
+        self.exec("make")
+        self.assertEqual(len(self.commands()), 1)
+        self.assertEqual(self.stops(), 0)
+
+    def test_one_not_started_before(self) -> None:
+        """sbx inspect then has no MCP state; the start brings it."""
         self.env.fake.set_sandbox(SANDBOX, cold=True)
         self.exec("make")
         self.assertEqual(len(self.commands()), 1)

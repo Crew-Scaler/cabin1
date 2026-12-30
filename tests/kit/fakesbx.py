@@ -365,11 +365,14 @@ def _listed(name: str, box: dict[str, Any]) -> dict[str, Any]:
 def _inspected(name: str, box: dict[str, Any]) -> dict[str, Any]:
     seen: dict[str, Any] = json.loads(_sample("inspect-running.json"))
     # No sample shows that ``inspect`` reports the environment, so it does not.
-    hidden = ("status", "ports", "env", "cold")
+    hidden = ("status", "ports", "env", "cold", "unlisted")
     seen.update({k: v for k, v in box.items() if k not in hidden})
     seen.update(name=name, state=box["status"], network=name)
-    # "cold": not started yet, so sbx has no MCP gateway for it (also assumed
-    # after a daemon restart).
+    # "unlisted": no list of MCP servers, as T-07 met it after a daemon restart.
+    # It stays after a start: nothing shows that a start brings the list back.
+    if box.get("unlisted"):
+        del seen["mcp_servers"]
+    # "cold": not started yet, so sbx has no MCP gateway for it.
     if box.get("cold") and box["status"] == "stopped":
         seen["mcp_gateway"] = False
         del seen["mcp_mode"], seen["mcp_servers"]
