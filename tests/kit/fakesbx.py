@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
+import io
 import json
 import os
 import signal
 import stat
 import sys
+import tarfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -479,6 +482,21 @@ def _policy(state: dict[str, Any], words: list[str], flags: dict[str, str]) -> A
     return 2, "", "fake sbx: unknown policy command\n"
 
 
+def _empty_backup() -> str:
+    """The archive that cabin1's backup script gives for an empty project."""
+    content = io.BytesIO()
+    with tarfile.open(
+        fileobj=content, mode="w", format=tarfile.USTAR_FORMAT
+    ) as archive:
+        top = tarfile.TarInfo("files")
+        top.type = tarfile.DIRTYPE
+        archive.addfile(top)
+        end = tarfile.TarInfo("cabin1/skipped.json")
+        end.size = 2
+        archive.addfile(end, io.BytesIO(b"[]"))
+    return content.getvalue().decode("ascii")
+
+
 def _exec(
     state: dict[str, Any], words: list[str], inner: list[str]
 ) -> tuple[Answer, str]:
@@ -493,6 +511,10 @@ def _exec(
         if state["sandboxes"][name].get("unlisted") != "stays":
             state["sandboxes"][name].pop("unlisted", None)
         before = _sample("exec-started.stderr").replace("trial-c-run", name)
+    if any("cabin1/skipped.json" in part for part in inner):
+        # cabin1's backup script; a fake project has no files.
+        nothing = hashlib.sha256(b"[]").hexdigest() + "\n"
+        return (0, _empty_backup() if "pack" in inner else nothing, ""), before
     if "no-such-command" in inner:
         return (127, "", _sample("err-nocmd.txt")), before
     return (0, "", ""), before
