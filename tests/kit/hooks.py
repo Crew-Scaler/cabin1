@@ -31,6 +31,8 @@ def _at_step(command: str, name: str) -> None:
     if os.environ.get("CABIN1_TEST_STOP") == name:
         Path(os.environ["CABIN1_TEST_KILLED"]).write_text(name, "utf-8")
         os.kill(os.getpid(), signal.SIGKILL)
+        # A worker thread can go on for a moment before the process dies.
+        time.sleep(60)
     if os.environ.get("CABIN1_TEST_PAUSE") == name:
         folder = Path(os.environ["CABIN1_TEST_PAUSE_DIR"])
         (folder / "paused").touch()
