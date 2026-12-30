@@ -37,6 +37,11 @@ _BAD = {
 def example_argv(env: Env, command: contract.Command) -> list[str]:
     """Return the example command line of a command."""
     (env.tmp / "in.txt").write_text("in\n", "utf-8")
+    if command.name == "cp":
+        # cp reads only what is in the host staging folder of the project.
+        staging = contract.StatePaths(env.state).staging(PROJECT)
+        staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (staging / "in.txt").write_text("in\n", "utf-8")
     words = command.name.split() + ([command.flag] if command.flag else [])
     return words + [a.replace("{tmp}", str(env.tmp)) for a in command.example]
 
