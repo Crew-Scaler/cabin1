@@ -645,7 +645,7 @@ echo "env=$PIP_UPLOADED_PRIOR_TO"
 get() { bin/python -m pip download --no-deps --no-cache-dir -d "$1" six==1.17.0; }
 get a >a.log 2>&1; echo "default=$?"
 PIP_UPLOADED_PRIOR_TO=P3650D get b >b.log 2>&1; echo "limited=$?"
-tail -5 a.log b.log
+tail -n 5 a.log b.log
 """
         with Lab(self, "t-30", minutes=15) as lab:
             lab.create("t-30")
