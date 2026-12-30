@@ -84,6 +84,29 @@ def _without_volatile(value: Any) -> Any:
     return value
 
 
+def _lost_job_files(state: Path) -> set[Path]:
+    """Return the files of the jobs whose state is ``lost``.
+
+    A ``run`` that was killed leaves its job beside the one of the repeat.
+    """
+    found: set[Path] = set()
+    for record in state.glob("projects/*/jobs/*.json"):
+        if json.loads(record.read_text("utf-8")).get("state") == "lost":
+            found.update(record.parent.glob(f"{record.stem}.*"))
+    return found
+
+
+def _without_started(path: Path, text: str) -> str:
+    """Remove the line that sbx writes into a job's stderr when it starts.
+
+    Whether it has to start the sandbox depends on what ran before.
+    """
+    if path.suffix != ".stderr" or path.parent.name != "jobs":
+        return text
+    sandbox = re.escape(contract.sandbox_name(path.parent.parent.name))
+    return re.sub(rf"\A  \u2713 sandbox {sandbox} \u2014 started\n", "", text)
+
+
 @dataclass
 class Result:
     """The end of one cabin1 process."""
@@ -240,15 +263,17 @@ class Env:
     def fingerprint(self) -> dict[str, Any]:
         """Describe state folder, sandboxes and rules without IDs and times."""
         files: dict[str, str] = {}
+        lost = _lost_job_files(self.state)
         for path in sorted(self.state.rglob("*")):
             name = path.relative_to(self.state).as_posix()
             if path.name in ("lock", "job.lock", "audit.jsonl") or path.name.endswith(
                 (".prev", ".lock")
             ):
                 continue
-            if path.is_dir():
+            if path.is_dir() or path in lost:
                 continue
             text = path.read_bytes().decode("utf-8", "replace")
+            text = _without_started(path, text)
             if path.suffix == ".json":
                 value = _without_volatile(json.loads(text))
                 text = json.dumps(value, sort_keys=True)

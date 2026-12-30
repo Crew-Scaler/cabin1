@@ -396,6 +396,15 @@ class StatePaths:
         """``PendingStop``."""
         return self.project(project) / "stop-pending.json"
 
+    def install_name(self, project: str, name: str) -> Path:
+        """Keeps the name of an install sandbox until that sandbox is gone (C9)."""
+        start = f"{sandbox_name(project)}.{SandboxKind.INSTALL.value}-"
+        _require(
+            name.startswith(start) and project_of(name) == project,
+            "install sandbox name",
+        )
+        return self.project(project) / "installs" / f"{name}.json"
+
     def seed_manifest(self, project: str) -> Path:
         """Seed manifest (D1)."""
         return self.project(project) / "seed-manifest.json"

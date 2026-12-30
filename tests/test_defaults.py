@@ -74,6 +74,7 @@ class DefaultsCase(unittest.TestCase):
         limits = test_sbx.shipped_limits(probe_timeout_s=3)
         for patch in (
             mock.patch.dict(os.environ, {"PATH": path}),
+            mock.patch.object(contract, "state_root", lambda: self.made.state),
             mock.patch.object(state, "load_limits", lambda: limits),
             mock.patch.object(state, "load_project", self.load_project),
             mock.patch.object(operations, "unfinished", self.unfinished),
@@ -182,17 +183,31 @@ class GlobalTest(DefaultsCase):
         self.fake.on("mcp", "ls", stdout="sample\n")
         self.only("mcp-registered")
 
+    def leftover(self, check: str, effect: contract.Effect) -> None:
+        """Expect exactly this finding of the install sandbox."""
+        (found,) = defaults.global_findings(self.ctx)
+        self.assertEqual((found.check, found.effect), (check, effect))
+        self.assertEqual((found.sandbox, found.project), (INSTALL, "t-1"))
+
     def test_leftover_install_sandbox(self) -> None:
         """Repaired, unless a live operation names it."""
         self.fake.add_sandbox(INSTALL)
-        (found,) = defaults.global_findings(self.ctx)
-        self.assertEqual((found.check, found.effect), ("leftover-install", REPAIRED))
-        self.assertEqual((found.sandbox, found.project), (INSTALL, "t-1"))
         record = {"sandbox": NAME, "data": {"live": False, "helpers": [INSTALL]}}
         self.operations.append(record)
-        self.assertEqual(len(defaults.global_findings(self.ctx)), 1)
+        self.leftover("leftover-install", REPAIRED)
         record["data"] = {"live": True, "helpers": [INSTALL]}
         self.assertEqual(defaults.global_findings(self.ctx), [])
+
+    def test_install_sandbox_in_no_record(self) -> None:
+        """It is the owner's: a warning, not a repair (design 9)."""
+        self.fake.add_sandbox(INSTALL)
+        self.leftover("unrecorded-install", contract.Effect.WARNING)
+
+    def test_install_sandbox_with_a_kept_name(self) -> None:
+        """The name was recorded, though no operation record is left."""
+        self.fake.add_sandbox(INSTALL)
+        state.write_record(defaults.kept_file(INSTALL), {"format": contract.FORMAT})
+        self.leftover("leftover-install", REPAIRED)
 
 
 class SandboxTest(DefaultsCase):
@@ -277,6 +292,14 @@ class SandboxTest(DefaultsCase):
         calls = len(self.fake.calls())
         self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
         self.assertNotIn("exec", [c["argv"][0] for c in self.fake.calls()[calls:]])
+
+    def test_without_looking_inside(self) -> None:
+        """For ``status``: no ``sbx exec``, which can start a sandbox."""
+        self.project()
+        self.fake.on("exec", contains="SSH_AUTH_SOCK", stdout="/sample/socket\n")
+        found = defaults.sandbox_findings(self.ctx, NAME, inside=False)
+        self.assertEqual(found, [])
+        self.assertNotIn("exec", [c["argv"][0] for c in self.fake.calls()])
 
     def test_a_sandbox_that_does_not_answer(self) -> None:
         """The unchecked socket is reported as a warning of the command."""

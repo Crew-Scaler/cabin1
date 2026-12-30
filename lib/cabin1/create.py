@@ -273,14 +273,23 @@ def ensure_project(ctx: contract.Context, project: str) -> contract.ProjectRecor
 # --- The command -------------------------------------------------------------
 
 
-def _differences(record: contract.ProjectRecord, limits: contract.Limits) -> list[str]:
-    """Say how a new sandbox would differ from the recorded one."""
-    pairs = (
-        ("image", record["image_digest"], contract.image_pin().digest),
-        ("CPU limit", record["cpus"], limits.cpus),
-        ("memory limit", record["memory_gib"], limits.memory_gib),
-        ("disk size", record["disk_gib"], limits.disk_gib),
-    )
+def differences(
+    record: contract.ProjectRecord, limits: contract.Limits | None
+) -> list[str]:
+    """Say how a new sandbox would differ from the recorded one.
+
+    A sandbox with a difference is stale. Without ``limits``, when they cannot be
+    known, only the image is compared.
+    """
+    pairs: list[tuple[str, object, object]] = [
+        ("image", record["image_digest"], contract.image_pin().digest)
+    ]
+    if limits is not None:
+        pairs += [
+            ("CPU limit", record["cpus"], limits.cpus),
+            ("memory limit", record["memory_gib"], limits.memory_gib),
+            ("disk size", record["disk_gib"], limits.disk_gib),
+        ]
     return [what for what, has, wanted in pairs if has != wanted]
 
 
@@ -322,24 +331,24 @@ def _create(ctx: contract.Context) -> dict[str, Any]:
             name, state.load_project(project, ctx.warnings), _find(client, name)
         )
         created = record is None
-        differences: list[str] = []
+        stale: list[str] = []
         if record is None:
             record = _new_project(ctx, project, end.remaining())
         else:
             ctx.step("record")
             _check_existing(ctx, client, record)
-            differences = _differences(record, limits)
-    if differences:
+            stale = differences(record, limits)
+    if stale:
         ctx.warn(
             f"The sandbox of project {project} is stale: a new one would differ in "
-            f"{', '.join(differences)}."
+            f"{', '.join(stale)}."
         )
     return {
         "project": project,
         "sandbox": name,
         "sandbox_id": record["sandbox_id"],
         "created": created,
-        "stale": bool(differences),
+        "stale": bool(stale),
     }
 
 

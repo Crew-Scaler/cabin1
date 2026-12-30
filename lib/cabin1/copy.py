@@ -135,8 +135,9 @@ def _staged(project: str) -> tuple[Path, _Refuse, str]:
 @contextlib.contextmanager
 def _in_staging(project: str, parts: Sequence[str]) -> Iterator[int]:
     """Open a folder in the staging folder of a project that exists."""
-    # An unknown project gets no folder.
-    if state.load_project(project, []) is None:
+    # An unknown project gets no folder. The record is not read: ``cp`` comes here
+    # before ``recovery.prepare``, which rebuilds a damaged one.
+    if project not in state.list_projects():
         raise _missing(f"There is no project {project}.", "cabin1 status --json")
     folder, refuse, hint = _staged(project)
     with _host(folder.joinpath(*parts), refuse, hint, "folder"):

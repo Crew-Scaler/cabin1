@@ -103,13 +103,17 @@ def _cleanup(ctx: contract.Context, project: str) -> dict[str, bool]:
 # --- The commands -----------------------------------------------------------
 
 
+def _unknown(project: str) -> contract.CabinError:
+    return contract.CabinError(
+        contract.Exit.NOT_FOUND,
+        f"There is no project {project}.",
+        next=contract.ASK_OWNER,
+    )
+
+
 def _require_project(ctx: contract.Context, project: str) -> None:
     if state.load_project(project, ctx.warnings) is None:
-        raise contract.CabinError(
-            contract.Exit.NOT_FOUND,
-            f"There is no project {project}.",
-            next=contract.ASK_OWNER,
-        )
+        raise _unknown(project)
 
 
 def _require_disk(limits: contract.Limits) -> None:
@@ -126,8 +130,10 @@ def _require_disk(limits: contract.Limits) -> None:
 
 def _run(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
-    # Before the worker, which would make lock files for an unknown project.
-    _require_project(ctx, project)
+    # Before the worker, which would make lock files for an unknown project. The
+    # record is not read here: the worker's ``prepare`` rebuilds a damaged one.
+    if project not in state.list_projects():
+        raise _unknown(project)
     limits = state.load_limits()
     _require_disk(limits)
     record = worker.start(

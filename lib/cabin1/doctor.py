@@ -143,8 +143,8 @@ def _project(ctx: contract.Context, report: _Report, project: str) -> None:
     """Check one recorded project; its problems block only that project."""
     try:
         # The checks of a work command for this project, without the global ones.
-        # pylint: disable-next=protected-access
-        report.findings += defaults._project_findings(ctx, project)
+        record = state.load_project(project, ctx.warnings)
+        report.findings += defaults.project_findings(ctx, record)
     except contract.CabinError as error:
         if error.code is contract.Exit.TEMPORARY:
             raise
@@ -156,9 +156,12 @@ def _sandboxes(
 ) -> None:
     """Check projects and helper sandboxes; report foreign ones.
 
-    A project sandbox that was never recorded is for the check of ``create``.
+    A project sandbox that was never recorded is for the check of ``create``. An
+    install sandbox that no running work names is only what ``defaults`` said of
+    it: one in no record is not cabin1's to probe (design 9).
     """
-    leftovers = {f.sandbox for f in report.findings if f.check == "leftover-install"}
+    spare = ("leftover-install", "unrecorded-install")
+    leftovers = {f.sandbox for f in report.findings if f.check in spare}
     for project in state.list_projects():
         _project(ctx, report, project)
     for entry in entries:

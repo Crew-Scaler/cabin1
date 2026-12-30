@@ -13,13 +13,16 @@ Blocked: ``policy-deny-all``, ``global-allow-rules``, ``ssh-agent-forwarding``,
 ``sandbox-id``, ``sandbox-stuck``.
 
 Repaired: ``own-deny-rule``, ``kit-allow-rules``, ``leftover-install``.
+
+Warning: ``unrecorded-install``.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from cabin1 import contract, operations, sbx, state
@@ -65,26 +68,44 @@ def _forwarding(client: sbx.Sbx, name: str | None = None) -> list[contract.Findi
     return [_finding("ssh-agent-forwarding", "SSH agent forwarding is not off.", name)]
 
 
+def kept_file(name: str) -> Path:
+    """Return the file that keeps the name of an install sandbox until it is gone.
+
+    An operation record ends before that if the sandbox could not be removed, so
+    ``recovery`` keeps the name here as well.
+    """
+    return contract.paths().install_name(contract.project_of(name) or "", name)
+
+
 def _leftovers(ctx: contract.Context, client: sbx.Sbx) -> list[contract.Finding]:
-    """Report install sandboxes that no running operation names."""
+    """Report install sandboxes that no running operation names.
+
+    One whose name cabin1 recorded is repaired. Any other is not cabin1's to
+    touch (design section 9) and is only reported.
+    """
     names = [s.name for s in client.ls() if sbx.is_install_name(s.name)]
     if not names:
         return []
-    live = [
-        json.dumps([record["sandbox"], record["data"]])
-        for record in operations.unfinished(None, ctx.warnings)
-        if operations.is_live(record)
+    records = [
+        (operations.is_live(r), json.dumps([r["sandbox"], r["data"]]))
+        for r in operations.unfinished(None, ctx.warnings)
     ]
-    return [
-        _finding(
-            "leftover-install",
-            f"Install sandbox {name} was left over.",
-            name,
-            contract.Effect.REPAIRED,
-        )
-        for name in names
-        if not any(json.dumps(name) in text for text in live)
-    ]
+    found = []
+    for name in names:
+        naming = [live for live, text in records if json.dumps(name) in text]
+        if any(naming):
+            continue  # a running operation names it
+        if naming or kept_file(name).is_file():
+            check, effect = "leftover-install", contract.Effect.REPAIRED
+            message = f"Install sandbox {name} was left over."
+        else:
+            check, effect = "unrecorded-install", contract.Effect.WARNING
+            message = (
+                f"Install sandbox {name} is in no record of cabin1; it is neither "
+                "started nor removed, and the owner decides."
+            )
+        found.append(_finding(check, message, name, effect))
+    return found
 
 
 def module_findings(ctx: contract.Context) -> list[contract.Finding]:
@@ -271,9 +292,13 @@ def _missing(name: str) -> contract.Finding:
 
 
 def sandbox_findings(
-    ctx: contract.Context, name: str, *, install: bool = False
+    ctx: contract.Context, name: str, *, install: bool = False, inside: bool = True
 ) -> list[contract.Finding]:
-    """Check one sandbox: rules, mounts, ports, MCP, resources, image."""
+    """Check one sandbox: rules, mounts, ports, MCP, resources, image.
+
+    Without ``inside`` nothing is run in the sandbox, so its SSH agent socket is
+    not looked for: ``sbx exec`` can start a sandbox that is just stopping.
+    """
     client = _client()
     seen = client.inspect(name)
     if seen is None:
@@ -281,7 +306,7 @@ def sandbox_findings(
     found = _surface(client, name, seen)
     found += _rule_findings(client, name, install)
     found += _fixed_at_creation(ctx, name, seen)
-    if seen.get("state") == "running":
+    if inside and seen.get("state") == "running":
         found += _socket(ctx, client, name)
     return found
 
@@ -303,13 +328,25 @@ def exposed(
     return found
 
 
-def _project_findings(ctx: contract.Context, project: str) -> list[contract.Finding]:
-    """Check the sandbox of a project, if its ID was recorded."""
-    record = state.load_project(project, ctx.warnings)
+def project_findings(
+    ctx: contract.Context,
+    record: contract.ProjectRecord | None,
+    *,
+    listed: Mapping[str, sbx.SandboxInfo] | None = None,
+    look: Callable[[str], list[contract.Finding]] | None = None,
+) -> list[contract.Finding]:
+    """Check the sandbox of a project, if its ID was recorded.
+
+    A sandbox that is gone, another one or stuck is not looked into. ``listed``
+    is a listing by name that was read already; ``look`` takes the place of
+    ``sandbox_findings`` for a sandbox that can be looked into.
+    """
     if record is None or record["sandbox_id"] is None:
         return []
     name = record["sandbox"]
-    entry = next((s for s in _client().ls() if s.name == name), None)
+    if listed is None:
+        listed = {entry.name: entry for entry in _client().ls()}
+    entry = listed.get(name)
     if entry is None:
         return [_missing(name)]
     if entry.id != record["sandbox_id"]:
@@ -320,7 +357,7 @@ def _project_findings(ctx: contract.Context, project: str) -> list[contract.Find
         ]
     if record["stuck"] and entry.status != "stopped":
         return [_finding("sandbox-stuck", contract.stuck(name).message, name)]
-    return sandbox_findings(ctx, name)
+    return look(name) if look else sandbox_findings(ctx, name)
 
 
 def require_ready(ctx: contract.Context, project: str | None) -> None:
@@ -330,7 +367,7 @@ def require_ready(ctx: contract.Context, project: str | None) -> None:
     """
     found = global_findings(ctx) + module_findings(ctx)
     if project is not None:
-        found += _project_findings(ctx, project)
+        found += project_findings(ctx, state.load_project(project, ctx.warnings))
     blocking = []
     for finding in found:
         scope = finding.project or contract.project_of(finding.sandbox or "")

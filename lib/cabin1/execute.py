@@ -339,14 +339,18 @@ def require_success(done: sbx.Completed, on_failure: str, on_timeout: str) -> No
 # --- What exec and cp do around their work ----------------------------------
 
 
+def _unknown(project: str) -> contract.CabinError:
+    return contract.CabinError(
+        contract.Exit.NOT_FOUND,
+        f"There is no project {project}.",
+        next="cabin1 status --json",
+    )
+
+
 def _require_project(ctx: contract.Context, project: str) -> contract.ProjectRecord:
     record = state.load_project(project, ctx.warnings)
     if record is None:
-        raise contract.CabinError(
-            contract.Exit.NOT_FOUND,
-            f"There is no project {project}.",
-            next="cabin1 status --json",
-        )
+        raise _unknown(project)
     return record
 
 
@@ -366,7 +370,9 @@ def project_work(ctx: contract.Context, project: str) -> Iterator[None]:
     Afterwards the stop that this work may have left is tried. An error gets
     ``cleanup_pending``; a success result has to add it.
     """
-    _require_project(ctx, project)
+    # The record is not read before ``prepare``, which rebuilds a damaged one.
+    if project not in state.list_projects():
+        raise _unknown(project)
     limits = state.load_limits()
     wait = ctx.args.get("wait")
     end = contract.Deadline.after(limits.lock_wait_s if wait is None else wait)

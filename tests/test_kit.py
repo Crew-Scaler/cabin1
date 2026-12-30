@@ -376,6 +376,58 @@ class StopRunnerTest(KitCase):
             )
 
 
+class FingerprintTest(KitCase):
+    """What may differ after an interrupted ``run`` was repeated, and no more."""
+
+    STARTED = "  \u2713 sandbox cabin1-t-1 \u2014 started\n"
+
+    def job(self, made: env.Env, ident: str, current: str, errors: str = "") -> None:
+        """Write the files of a job."""
+        folder = made.state / "projects" / "t-1" / "jobs"
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {"format": 1, "id": ident, "state": current}
+        (folder / f"{ident}.json").write_text(json.dumps(record), "utf-8")
+        (folder / f"{ident}.stdout").write_text("out\n", "utf-8")
+        (folder / f"{ident}.stderr").write_text(errors, "utf-8")
+
+    def one_job(self, errors: str = "") -> tuple[env.Env, dict[str, Any]]:
+        """Return a host with one finished job, and its fingerprint."""
+        made = self.make_env()
+        self.job(made, "20300101000000-000000aa", "succeeded", errors)
+        return made, made.fingerprint()
+
+    def test_a_lost_job_is_left_out(self) -> None:
+        """The killed ``run`` leaves its job beside the new one."""
+        made, before = self.one_job()
+        self.job(made, "20300101000000-000000bb", "lost", "half")
+        self.assertEqual(made.fingerprint(), before)
+
+    def test_every_other_job_counts(self) -> None:
+        """Must differ: a second job that is not lost."""
+        for current in ("running", "succeeded", "failed", "timed_out", "cancelled"):
+            with self.subTest(state=current):
+                made, before = self.one_job()
+                self.job(made, "20300101000000-000000bb", current)
+                self.assertNotEqual(made.fingerprint(), before)
+
+    def test_the_start_message_of_sbx_is_left_out(self) -> None:
+        """It depends on whether the sandbox was stopped before."""
+        _, plain = self.one_job("oops\n")
+        _, started = self.one_job(self.STARTED + "oops\n")
+        self.assertEqual(started, plain)
+
+    def test_other_output_counts(self) -> None:
+        """Must differ: other text, another sandbox, or a later line."""
+        _, plain = self.one_job("oops\n")
+        for errors in (
+            "oops!\n",
+            self.STARTED.replace("t-1", "t-2") + "oops\n",
+            "oops\n" + self.STARTED,
+        ):
+            with self.subTest(errors=errors):
+                self.assertNotEqual(self.one_job(errors)[1], plain)
+
+
 class TwoProcessTest(KitCase):
     """Two commands at once, in a chosen order."""
 

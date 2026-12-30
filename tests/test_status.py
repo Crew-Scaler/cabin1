@@ -17,7 +17,7 @@ from unittest import mock
 
 from kit import common, env, jsoncheck, snapshot
 
-from cabin1 import contract, execute, locks, operations, state, status
+from cabin1 import contract, defaults, execute, locks, operations, state, status
 
 READ_ONLY = {
     ("ls",),
@@ -450,12 +450,37 @@ class DriftTest(StatusCase):
         self.assertEqual(
             {n: b["status"] for n, b in self.fake.sandboxes().items()}, states
         )
-        inside = self.check_read_only()
-        self.assertEqual(
-            inside,
-            [["exec", "--no-input", "cabin1-t-2", "printenv", "SSH_AUTH_SOCK"]],
-        )
+        self.assertEqual(self.check_read_only(), [])
         self.assertEqual(data["changed"], "no")
+
+    def test_runs_nothing_in_a_sandbox(self) -> None:
+        """``sbx exec`` can start a sandbox that is just stopping (design 14)."""
+        self.project("t-1", "running")
+        self.project("t-2", "stopped")
+        for helper in ("install-ab12", "test-ab12"):
+            self.fake.add_sandbox(f"cabin1-t-1.{helper}", "running")
+        for argv in ((), ("--project", "t-1")):
+            self.status(*argv)
+        self.assertNotIn("exec", self.words())
+        first, second = self.status()["projects"]
+        # The SSH agent socket of a running sandbox was not looked for.
+        self.assertFalse(first["drift_checked"])
+        self.assertTrue(second["drift_checked"])
+
+    def test_pending_stops_of_unit_c7(self) -> None:
+        """A recorded stop and a left-over marker are shown, not "unknown"."""
+        self.project("t-1", "running")
+        self.project("t-2", "running")
+        self.project("t-3")
+        execute.record_pending_stop("t-1", "A command reached its time limit.")
+        marker = contract.paths().marker("t-2", "m-1")
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        found = [r["pending_stop"] for r in self.real()["projects"]]
+        self.assertEqual(found[0]["reason"], "A command reached its time limit.")
+        self.assertIn("without cleaning up", found[1]["reason"])
+        self.assertIsNone(found[2])
+        self.assertTrue(marker.exists())
 
     def test_host_wide_and_project_findings(self) -> None:
         """Each finding is shown where it belongs."""
@@ -463,6 +488,8 @@ class DriftTest(StatusCase):
         self.fake.add_sandbox("cabin1-t-1", "stopped")
         self.project("t-2")
         self.fake.add_sandbox("cabin1-t-2.install-ab12", "stopped")
+        kept = defaults.kept_file("cabin1-t-2.install-ab12")
+        state.write_record(kept, {"format": contract.FORMAT})
         self.fake.add_rule(None, "example.com:443")
         data = self.status()
         self.assertEqual(checks(data["drift"]), {"global-allow-rules"})

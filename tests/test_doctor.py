@@ -19,7 +19,8 @@ from unittest import mock
 
 from kit import env, jsoncheck, snapshot
 
-from cabin1 import contract, doctor, locks, setup
+from cabin1 import contract, defaults, doctor, locks, setup
+from cabin1 import state as records
 
 NAME = "cabin1-t-1"
 INSTALL = "cabin1-t-1.install-ab12"
@@ -198,8 +199,25 @@ class PreparedHostTest(DoctorCase):
     def test_leftover_install_sandbox(self) -> None:
         """An install sandbox that no running work names is repaired later."""
         self.fake.add_sandbox(INSTALL)
+        with mock.patch.object(contract, "state_root", lambda: self.made.state):
+            records.write_record(
+                defaults.kept_file(INSTALL), {"format": contract.FORMAT}
+            )
         data = self.doctor()
         self.assertIn("leftover-install", checks(data, "repaired"))
+
+    def test_unrecorded_install_sandbox_is_left_alone(self) -> None:
+        """An install sandbox in no record is only reported (design 9)."""
+        self.add_project()
+        self.fake.add_sandbox(INSTALL, cpus=4)  # it would fail the checks
+        data = self.doctor()
+        found = [f for f in data["findings"] if f["sandbox"] == INSTALL]
+        self.assertEqual(
+            [(f["check"], f["effect"]) for f in found],
+            [("unrecorded-install", "warning")],
+        )
+        asked = [call["argv"] for call in self.fake.calls() if INSTALL in call["argv"]]
+        self.assertEqual(asked, [])
 
     def test_running_install_sandbox_is_checked(self) -> None:
         """While an install runs, a rule that cabin1 did not add blocks."""

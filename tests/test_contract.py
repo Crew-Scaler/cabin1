@@ -492,8 +492,16 @@ class SharedTest(unittest.TestCase):
             paths.pending_stop("p"),
             paths.backup("p", "b1"),
             paths.staging("p"),
+            paths.install_name("p", "cabin1-p.install-ab12"),
         ):
             self.assertEqual(path.relative_to("/x").parts[:2], ("projects", "p"))
+        self.assertEqual(
+            paths.install_name("p", "cabin1-p.install-ab12"),
+            Path("/x/projects/p/installs/cabin1-p.install-ab12.json"),
+        )
+        for name in ("cabin1-p", "cabin1-q.install-ab12", "cabin1-p.test-ab12"):
+            with self.assertRaises(ValueError):
+                paths.install_name("p", name)
         with self.assertRaises(ValueError):
             paths.project_record("..")
         with self.assertRaises(ValueError):

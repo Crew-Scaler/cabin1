@@ -4,9 +4,11 @@ The result has ``live`` (``ok`` or ``unknown``) and ``projects``. Other modules
 add to a project's report by declaring ``REPORTS``.
 
 Nothing here starts, stops or changes a sandbox, and no lock is waited for.
-Records are read with the functions of the units that own them, so a damaged
-file is renamed and reported as by every other command. ``drift_checked`` is
-false where a part of the hardened defaults could not be looked at.
+Nothing is run in a sandbox either, because ``sbx exec`` can start one that is
+just stopping. Records are read with the functions of the units that own them, so
+a damaged file is renamed and reported as by every other command.
+``drift_checked`` is false where a part of the hardened defaults could not be
+looked at, which includes the SSH agent socket inside a running sandbox.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any, TypeVar, cast
 
-from cabin1 import contract, defaults, execute, operations, sbx, state, worker
+from cabin1 import contract, create, defaults, execute, operations, sbx, state, worker
 
 _T = TypeVar("_T")
 
@@ -276,33 +278,6 @@ def _newest(ctx: contract.Context, log: Mapping[str, Any]) -> dict[str, Any]:
     return {**shown, "omitted": omitted}
 
 
-def _not_entered(
-    name: str,
-    record: contract.ProjectRecord | None,
-    box: sbx.SandboxInfo | None,
-) -> tuple[list[contract.Finding], bool] | None:
-    """Say why a sandbox is not looked into, or None if it can be.
-
-    Returns the findings and whether that already is the whole check.
-    """
-    ident = record["sandbox_id"] if record else None
-    if box is None:
-        if ident is None:
-            return [], record is not None
-        message = f"Sandbox {name} is gone or cannot be loaded."
-        return [_blocked("sandbox-missing", message, name)], True
-    if ident is None:
-        check, message = "sandbox-id", f"Sandbox {name} has no recorded ID."
-    elif box.id != ident:
-        check = "sandbox-id"
-        message = f"Sandbox {name} is not the one cabin1 created."
-    elif record and record["stuck"] and box.status != "stopped":
-        check, message = "sandbox-stuck", contract.stuck(name).message
-    else:
-        return None
-    return [_blocked(check, message, name)], False
-
-
 class _View:
     """One look at the host."""
 
@@ -325,13 +300,11 @@ class _View:
         return (own or []) + (more or []), own is not None and more is not None
 
     def _stale(self, record: contract.ProjectRecord) -> bool | None:
-        """Tell whether image or settings differ from those of a new sandbox."""
-        if record["image_digest"] != contract.image_pin().digest:
+        """Tell whether ``create`` would call the sandbox stale; None: unknown."""
+        limits = self.limits if self.configured else None
+        if create.differences(record, limits):
             return True
-        if not self.configured:
-            return None
-        wanted = (self.limits.cpus, self.limits.memory_gib, self.limits.disk_gib)
-        return (record["cpus"], record["memory_gib"], record["disk_gib"]) != wanted
+        return False if self.configured else None
 
     def _drift(
         self, name: str, record: contract.ProjectRecord | None
@@ -339,16 +312,31 @@ class _View:
         """Check the sandbox of one project; only one that cabin1 recorded."""
         if self.live.boxes is None:
             return [], False
-        known = _not_entered(name, record, self.live.boxes.get(name))
-        if known is not None:
-            return known
-        if not self.configured:
-            return [], False
-        found = self.live.ask(
-            f"the checks of sandbox {name}",
-            lambda: defaults.sandbox_findings(self.ctx, name),
+        box = self.live.boxes.get(name)
+        if record is None or record["sandbox_id"] is None:
+            if box is None:
+                return [], record is not None
+            message = f"Sandbox {name} has no recorded ID."
+            return [_blocked("sandbox-id", message, name)], False
+        looked: list[bool] = []
+
+        def look(sandbox: str) -> list[contract.Finding]:
+            if not self.configured:
+                return []
+            found = self.live.ask(
+                f"the checks of sandbox {sandbox}",
+                lambda: defaults.sandbox_findings(self.ctx, sandbox, inside=False),
+            )
+            looked.append(found is not None)
+            return found or []
+
+        found = defaults.project_findings(
+            self.ctx, record, listed=self.live.boxes, look=look
         )
-        return found or [], found is not None
+        # A missing sandbox is the whole check. A running one is not entered to
+        # look for its SSH agent socket, so it is not checked in full.
+        checked = box is None or (looked == [True] and box.status != "running")
+        return found, checked
 
     def _sandbox(
         self, name: str, record: contract.ProjectRecord | None
