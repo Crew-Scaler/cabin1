@@ -11,13 +11,19 @@ has the owner sign a new random text and checks that signature. ``sign`` and
 signature raises exit code 9. No option, file or environment variable skips the
 check; tests replace names of this module in their own process.
 
+A public key does not say what protects its private key, so before the key is
+used for anything, macOS has to list it as a Secure Enclave identity that asks
+for Touch ID (``sc_auth list-ctk-identities``). Without that, it is refused.
+
 This is not a boundary against a program of the same host user (design 13): it
 can replace the pinned public key, or cabin1 itself.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import hashlib
 import os
 import pwd
 import re
@@ -33,6 +39,8 @@ from cabin1 import contract
 PRESENCE = "cabin1-presence"
 APPROVAL = "cabin1-approval"
 TOOL = "/usr/bin/ssh-keygen"
+# macOS's list of the identities it keeps, with what protects each of them.
+LISTER = "/usr/sbin/sc_auth"
 PROVIDER = "/usr/lib/ssh-keychain.dylib"
 # Only such a key is held by hardware; others sign without asking anybody.
 KEY_TYPE = "-".join(("sk", "ecdsa-sha2-nistp256")) + "@openssh.com"  # for privacy check
@@ -40,6 +48,8 @@ KEY_TYPE = "-".join(("sk", "ecdsa-sha2-nistp256")) + "@openssh.com"  # for priva
 TIMEOUT_S = 120
 
 _SIGNER = "owner"
+# As the list says it: a key that cannot leave the Secure Enclave, and Touch ID.
+_PROTECTED = ("p-256-ne", "bio")
 _BEGIN = b"-----BEGIN SSH SIGNATURE-----\n"
 # Also small enough to be written into a pipe in one piece.
 _MOST = 4096
@@ -66,8 +76,76 @@ def _refused(why: str) -> contract.CabinError:
     )
 
 
+def _environment() -> dict[str, str]:
+    """Return the whole environment of a program; nothing is taken over.
+
+    A caller's variables could otherwise choose another provider or helper.
+    """
+    user = pwd.getpwuid(os.getuid())
+    return {
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "PATH": "/usr/bin:/bin",
+        "LANG": "en_US.UTF-8",
+        "SSH_SK_PROVIDER": PROVIDER,
+    }
+
+
+def _fingerprint(data: str) -> str:
+    """Return the fingerprint of a public key as ``ssh-keygen -l`` writes it."""
+    digest = hashlib.sha256(base64.b64decode(data, validate=True)).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _identities(by: str) -> str:
+    """Return macOS's list of identities, with the public keys' hashes as ``by``."""
+    done = subprocess.run(  # nosec B603  # fixed program, fixed arguments
+        [LISTER, "list-ctk-identities", "-t", by],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=_environment(),
+        timeout=TIMEOUT_S,
+        check=True,
+    )
+    return done.stdout.decode("utf-8", "replace")
+
+
+def _require_touch_id(data: str, public: Path) -> None:
+    """Raise unless macOS lists the key as one that asks for Touch ID.
+
+    The type in the file proves nothing: a key made with ``-t none`` signs without
+    asking, and so can a software key that calls itself ``sk-ecdsa``.
+    """
+    refusal = (
+        f"macOS does not list {public.name} as a Secure Enclave key that asks "
+        "for Touch ID"
+    )
+    try:
+        wanted = _fingerprint(data)
+        listed, by_sha1 = _identities("ssh"), _identities("sha1")
+    except (
+        OSError,
+        ValueError,
+        subprocess.SubprocessError,
+        KeyboardInterrupt,
+    ) as error:
+        raise _refused(f"{refusal} ({type(error).__name__})") from error
+    # Columns: key type, hash, protection, then names, which are free text. Such a
+    # name could look like a row. It would be in the list by SHA-1 as well, where
+    # no row of a key has this fingerprint.
+    rows = [line.split() for line in listed.split("\n")]
+    found = {(row[0], row[2]) for row in rows if len(row) > 2 and row[1] == wanted}
+    if found != {_PROTECTED} or wanted in by_sha1:
+        raise _refused(refusal)
+
+
 def _pinned() -> str:
-    """Return type and data of the approval key; a key has to be set up."""
+    """Return type and data of the approval key; a key has to be set up.
+
+    Everything that uses the key comes through here.
+    """
     handle = key_file()
     public = handle.with_name(handle.name + ".pub")
     missing = f"no approval key is set up at {handle} and {public.name}"
@@ -86,23 +164,8 @@ def _pinned() -> str:
         or not re.fullmatch(r"[A-Za-z0-9+/]+={0,3}", fields[1])
     ):
         raise _refused(f"{public} is not one public key of type {KEY_TYPE}")
+    _require_touch_id(fields[1], public)
     return f"{fields[0]} {fields[1]}"
-
-
-def _environment() -> dict[str, str]:
-    """Return the whole environment of ssh-keygen; nothing is taken over.
-
-    A caller's variables could otherwise choose another provider or helper.
-    """
-    user = pwd.getpwuid(os.getuid())
-    return {
-        "HOME": user.pw_dir,
-        "USER": user.pw_name,
-        "LOGNAME": user.pw_name,
-        "PATH": "/usr/bin:/bin",
-        "LANG": "en_US.UTF-8",
-        "SSH_SK_PROVIDER": PROVIDER,
-    }
 
 
 def _run(

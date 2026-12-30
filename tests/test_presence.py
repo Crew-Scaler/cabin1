@@ -27,6 +27,8 @@ from cabin1 import contract, presence
 REAL_PROVIDER = presence.PROVIDER
 REAL_KEY_TYPE = presence.KEY_TYPE
 REAL_TOOL = presence.TOOL
+REAL_LISTER = presence.LISTER
+HEADER = "Key Type Public Key Hash  Prot Label  Common Name  Valid To  Valid"
 SOFTWARE = "ssh-ed25519"
 
 
@@ -38,6 +40,34 @@ def make_key(path: Path) -> None:
         capture_output=True,
         timeout=60,
     )
+
+
+def fingerprint(path: Path) -> str:
+    """Return the SHA-256 fingerprint of a public key, as ssh-keygen says it."""
+    done = subprocess.run(  # nosec B603  # fixed program, reads a test key
+        [REAL_TOOL, "-l", "-f", str(path)],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return done.stdout.decode("ascii").split()[1]
+
+
+def row(kind: str, item: str, protection: str) -> str:
+    """One line of the list of identities."""
+    return f"{kind} {item} {protection}  label name  1/1/30, 13:00 NO"
+
+
+def failing_for(program: str, problem: BaseException) -> Callable[..., Any]:
+    """Return ``subprocess.run`` that fails only for this program."""
+    real = subprocess.run
+
+    def run(args: list[str], **options: Any) -> Any:
+        if args[0] == program:
+            raise problem
+        return real(args, **options)  # pylint: disable=subprocess-run-check
+
+    return run
 
 
 class Base(unittest.TestCase):
@@ -52,6 +82,9 @@ class Base(unittest.TestCase):
         self.patch(presence, "terminal", lambda: True)
         (self.root / "state").mkdir()
         make_key(presence.key_file())
+        public = presence.key_file().with_name(presence.key_file().name + ".pub")
+        self.identity = fingerprint(public)
+        self.listed(row("p-256-ne", self.identity, "bio"))
         self.shown = io.StringIO()
         redirect = contextlib.redirect_stderr(self.shown)
         redirect.__enter__()  # pylint: disable=unnecessary-dunder-call
@@ -62,6 +95,19 @@ class Base(unittest.TestCase):
         patch = mock.patch.object(target, name, value)
         patch.start()
         self.addCleanup(patch.stop)
+
+    def listed(self, *rows: str, code: int = 0, sha1: tuple[str, ...] = ()) -> None:
+        """Make macOS list these identities; ``sha1`` is the list by SHA-1."""
+        lister = self.root / "lister"
+        by_ssh = "\n".join((HEADER, *rows))
+        by_sha1 = "\n".join((HEADER, *(sha1 or (row("p-256-ne", "0A" * 20, "bio"),))))
+        lister.write_text(
+            '#!/bin/sh\nif [ "$3" = sha1 ]; then\n'
+            f"cat <<'EOF'\n{by_sha1}\nEOF\nelse\n"
+            f"cat <<'EOF'\n{by_ssh}\nEOF\nfi\nexit {code}\n"
+        )
+        lister.chmod(0o700)
+        self.patch(presence, "LISTER", str(lister))
 
     def refused(self, call: Callable[[], object]) -> contract.CabinError:
         """Return the error of a call that must give exit code 9."""
@@ -229,9 +275,11 @@ class AbsentTest(Base):
             subprocess.SubprocessError("broken"),
             KeyboardInterrupt(),
         ):
-            with self.subTest(problem=type(problem).__name__):
-                with mock.patch.object(subprocess, "run", side_effect=problem):
-                    self.refused(self.require)
+            for program in (presence.TOOL, presence.LISTER):
+                with self.subTest(problem=type(problem).__name__, program=program):
+                    failing = failing_for(program, problem)
+                    with mock.patch.object(subprocess, "run", failing):
+                        self.refused(self.require)
 
     def test_a_temporary_file_is_not_needed(self) -> None:
         """Nothing that another process could swap is written."""
@@ -267,18 +315,95 @@ class ProgramTest(Base):
                 "PATH",
             )
         }
-        failed = subprocess.CompletedProcess([], 1, b"", b"")
+        table = row("p-256-ne", self.identity, "bio").encode()
+
+        def answer(args: list[str], **_: Any) -> Any:
+            if args[0] != presence.LISTER:  # ssh-keygen says no
+                return subprocess.CompletedProcess(args, 1, b"", b"")
+            return subprocess.CompletedProcess(
+                args, 0, table if args[-1] == "ssh" else b"", b""
+            )
+
         with mock.patch.dict(os.environ, hostile):
-            with mock.patch.object(subprocess, "run", return_value=failed) as run:
+            with mock.patch.object(subprocess, "run", side_effect=answer) as run:
                 self.refused(self.require)
-        argv = run.call_args.args[0]
-        env = run.call_args.kwargs["env"]
-        self.assertEqual(argv[0], REAL_TOOL)
-        self.assertIn(str(presence.key_file()), argv)
-        self.assertEqual(env["SSH_SK_PROVIDER"], presence.PROVIDER)
-        self.assertNotIn("/hostile", env.values())
-        self.assertNotIn("/hostile", argv)
-        self.assertIsNotNone(run.call_args.kwargs["timeout"])
+        programs = [call.args[0][0] for call in run.call_args_list]
+        self.assertEqual(set(programs), {presence.LISTER, REAL_TOOL})
+        for call in run.call_args_list:
+            argv, env = call.args[0], call.kwargs["env"]
+            self.assertEqual(env["SSH_SK_PROVIDER"], presence.PROVIDER)
+            self.assertNotIn("/hostile", env.values())
+            self.assertNotIn("/hostile", argv)
+            self.assertIsNotNone(call.kwargs["timeout"])
+        self.assertIn(str(presence.key_file()), run.call_args.args[0])
+
+
+class TouchIdTest(Base):
+    """Only a key that macOS lists with Touch ID protection is the approval key."""
+
+    def never_signs(self) -> None:
+        """Refused before ssh-keygen is started."""
+        with mock.patch.object(presence, "_run") as run:
+            error = self.refused(self.require)
+            self.refused(lambda: presence.sign(b"x", presence.APPROVAL))
+            self.refused(lambda: presence.verify(b"x", b"y", presence.APPROVAL))
+        run.assert_not_called()
+        self.assertIn("Touch ID", error.message)
+
+    def test_the_list_of_macos(self) -> None:
+        """The program of macOS, asked for the fingerprints of ssh."""
+        self.assertEqual(REAL_LISTER, "/usr/sbin/sc_auth")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.require()
+        lists = [c.args[0] for c in run.call_args_list if c.args[0][0] != REAL_TOOL]
+        command = [presence.LISTER, "list-ctk-identities", "-t"]
+        self.assertEqual(lists[:2], [[*command, "ssh"], [*command, "sha1"]])
+
+    def test_a_key_that_macos_does_not_keep(self) -> None:
+        """A software key, whatever type it calls itself."""
+        for rows in ((), (row("p-256-ne", "SHA256:other", "bio"),)):
+            with self.subTest(rows=rows):
+                self.listed(*rows)
+                self.never_signs()
+
+    def test_a_key_without_touch_id(self) -> None:
+        """Made with ``-t none``, or one that can be exported."""
+        for kind, protection in (("p-256-ne", "none"), ("p-256", "bio")):
+            with self.subTest(kind=kind, protection=protection):
+                self.listed(row(kind, self.identity, protection))
+                self.never_signs()
+
+    def test_listed_twice_with_and_without(self) -> None:
+        """Every entry of the key has to have it."""
+        self.listed(
+            row("p-256-ne", self.identity, "bio"),
+            row("p-256-ne", self.identity, "none"),
+        )
+        self.never_signs()
+
+    def test_a_list_that_cannot_be_had(self) -> None:
+        """No program, a failure, or something else than the table."""
+        good = row("p-256-ne", self.identity, "bio")
+        self.listed(good, code=1)
+        self.never_signs()
+        self.listed(f"  {self.identity}", "bio p-256-ne")
+        self.never_signs()
+        self.patch(presence, "LISTER", str(self.root / "no-such-program"))
+        self.never_signs()
+
+    def test_a_name_that_looks_like_a_row(self) -> None:
+        """A label with a line break shows in the list by SHA-1 too."""
+        forged = row("p-256-ne", self.identity, "bio")
+        self.listed(forged, sha1=(row("p-256-ne", "0A" * 20, "bio"), forged))
+        self.never_signs()
+
+    def test_checked_again_when_a_signature_is_verified(self) -> None:
+        """A signature of earlier does not outlive the protection."""
+        signature = presence.sign(b"candidate", presence.APPROVAL)
+        self.listed(row("p-256-ne", self.identity, "none"))
+        self.refused(
+            lambda: presence.verify(b"candidate", signature, presence.APPROVAL)
+        )
 
 
 class CommandTest(Base):
