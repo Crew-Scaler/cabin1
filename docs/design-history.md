@@ -1,0 +1,35 @@
+---
+created: 2026-12-30T05:24:44Z
+updated: 2026-12-30T13:14:20Z
+---
+# Design history
+
+Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 12, 2026-12-30
+
+Approved by the owner's delegate: the first change at gate GD-2. The size limits and the `run --timeout` bound were asked for when S1.6 was resumed. The rest, including the bound for `exec --timeout`, came from reviews and tests and waits for gate G1.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| `images.lock` may list earlier images that existing project sandboxes may still use | With only the current pin, a release with a new image would refuse every existing project, and T-80 could not hold | 7 |
+| Job output and copied-out files have a size limit on the host | Both could fill the host disk | 9 |
+| `run --timeout` and `exec --timeout` cannot exceed the configured job timeout | Configuration can only tighten limits, but a caller could exceed this one | 9 |
+| Exposure is checked again after a sandbox starts | Live test T-61: a published port is hidden while the sandbox is stopped and returns at the next start | 6 |
+| Where `sbx inspect` gives no list of MCP servers, cabin1 decides by `sbx mcp ls` and the sandbox's MCP mode | Host test T-07: after a daemon restart cabin1 refused a stopped sandbox, and so would never start it | 6 |
+| `cp --out` limits the number, depth and length of paths, and refuses hostile archive forms | Security review of the Core: a small archive could hang cabin1 or use all host memory | 9 |
+
+No new acceptance tests; unit tests cover the changes.
+
+## Revision 11, 2026-12-30
+
+Changes from the live checks of section 11, run on sbx 0.57.0. Approved by the owner before the build of the Core units.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| A sandbox that does not answer is found with a test command, and host limits on `sbx` calls end with SIGKILL | Check 4 failed: an unresponsive sandbox was still listed as `running`, and a client outlived its time limit | 11 |
+| A sandbox that cannot be stopped blocks its project and needs the owner | A flooded sandbox could be neither stopped nor removed until the daemon was restarted | 4, 6, 8, 11, 19 |
+| A job that was running while the host slept is `lost` | Check 2 was not run, so its fallback applies. It may be revisited if the check passes later | 11, 19 |
+| cabin1 never answers pending network approvals, and deletes an install sandbox that gains a rule | A refused request in a sandbox without its own deny rule opens an approval that can be granted | 8 |
+
+New acceptance tests: T-86 and T-87. New residual risk: a stuck sandbox.
