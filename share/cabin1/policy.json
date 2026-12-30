@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "sbx": {
+    "minimum_version": "0.57.0",
+    "tested_version": "0.57.0",
+    "releases": {
+      "darwin-arm64": {
+        "version": "0.57.0",
+        "archive": "https://github.com/docker/sbx-releases/releases/download/v0.57.0/DockerSandboxes-darwin.tar.gz",
+        "checksums": "https://github.com/docker/sbx-releases/releases/download/v0.57.0/DockerSandboxes-darwin-arm64.build.json",
+        "app": "Sbx.app",
+        "binary": "Contents/MacOS/sbx"
+      }
+    }
+  },
+  "image_tools": {
+    "python3": { "version": "3.14" },
+    "uv": { "version": "0.14" },
+    "pip": {},
+    "node": { "version": "24" },
+    "npm": { "version": "11" },
+    "git": {},
+    "timeout": { "contains": "GNU" },
+    "setsid": {}
+  }
+}
