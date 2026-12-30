@@ -25,11 +25,11 @@ from cabin1 import (
     contract,
     defaults,
     execute,
+    jobrecords,
     locks,
     operations,
     recovery,
     state,
-    worker,
 )
 
 PROJECT = "t-1"
@@ -343,7 +343,7 @@ class StopCommandTest(RecoveryCase):
             seen.append(f"{project} {self.status()}")
             return [item]
 
-        with self.live_job(item), mock.patch.object(worker, "cancel", cancel):
+        with self.live_job(item), mock.patch.object(jobrecords, "cancel", cancel):
             code, data = self.cabin1("stop", "--project", PROJECT)
         self.assertEqual((code, data["cancelled"]), (0, [item]), data)
         self.assertEqual(seen, [f"{PROJECT} running"])

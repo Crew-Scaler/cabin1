@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from kit import common
 from kit import env as kit_env
 from kit import jsoncheck
 
@@ -48,21 +49,7 @@ Replace = Callable[[Any, str, Any], None]
 
 
 def _project_record(sandbox_id: str) -> contract.ProjectRecord:
-    return contract.ProjectRecord(
-        format=contract.FORMAT,
-        project=PROJECT,
-        sandbox=SANDBOX,
-        sandbox_id=sandbox_id,
-        created_at=contract.timestamp(),
-        image_digest=contract.image_pin().digest,
-        cpus=2,
-        memory_gib=4,
-        disk_gib=20,
-        stuck=None,
-        seed=None,
-        last_install=None,
-        last_submit=None,
-    )
+    return common.project_record(PROJECT, sandbox_id)
 
 
 def _job_record(job_id: str, job_state: str, **changes: Any) -> contract.JobRecord:
@@ -519,7 +506,7 @@ class RecoveryTest(HostCase):
             self.stopped.append(name)
             return True
 
-        self.replace(recovery, "stop_sandbox", stop)
+        self.replace(operations, "stop_sandbox", stop)
 
     def interrupt(self, job_id: str) -> None:
         """Leave the operation record of a ``run`` that was cut off."""
@@ -596,6 +583,7 @@ def _stand_ins(replace: Replace) -> None:
     replace(defaults, "exposed", lambda ctx, name: [])
     replace(recovery, "prepare", lambda ctx, project, wait_s: [])
     replace(recovery, "stop_sandbox", _stop_sandbox)
+    replace(operations, "stop_sandbox", _stop_sandbox)
     replace(execute, "record_pending_stop", lambda project, reason: None)
     replace(execute, "pending_stop", lambda project: None)
     replace(execute, "settle_pending_stop", lambda ctx, project, wait_s: False)

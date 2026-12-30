@@ -11,6 +11,9 @@ stopped. A recovery that raises keeps the record.
 
 The record of an owner-only command is never recovered. It is marked as left to
 the owner and deleted when a repeat of the command succeeds.
+
+``stop_sandbox`` of unit C9 is here, below every module that stops a sandbox,
+because a settle needs it and it reads the records.
 """
 
 # Declarations of different units look alike on purpose.
@@ -18,11 +21,13 @@ the owner and deleted when a repeat of the command succeeds.
 from __future__ import annotations
 
 import contextlib
+import json
+import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-from cabin1 import contract, locks, recovery, state
+from cabin1 import contract, locks, sbx, state
 
 # Commands that need neither the project alone nor a stop to be recovered.
 _BESIDE = (contract.Lock.SHARED, contract.Lock.NONE)
@@ -178,6 +183,106 @@ def is_live(record: contract.OperationRecord) -> bool:
     return locks.is_locked(_lock_file(record["project"], record["id"]))
 
 
+# --- Stopping a sandbox -------------------------------------------------------
+
+
+def _limits(ctx: contract.Context) -> contract.Limits:
+    """Return the limits; the shipped ones if the configuration cannot be used.
+
+    Stopping a sandbox has to work with a damaged ``config.json`` as well.
+    """
+    try:
+        return state.load_limits()
+    except contract.CabinError as error:
+        ctx.warn(f"The shipped limits are used. {error.message}")
+        text = (contract.share_dir() / "limits.json").read_text("utf-8")
+        return contract.Limits.from_json(json.loads(text))
+
+
+def sandbox_entry(client: sbx.Sbx, name: str) -> sbx.SandboxInfo | None:
+    """Return the sandbox of that name as sbx lists it, or None."""
+    return next((entry for entry in client.ls() if entry.name == name), None)
+
+
+def _mark_stuck(ctx: contract.Context, name: str, stuck: bool) -> None:
+    """Note in the project record whether its sandbox cannot be stopped."""
+    project = contract.project_of(name)
+    if project is None or name != contract.sandbox_name(project):
+        return  # a helper sandbox has no record
+    try:
+        record = state.load_project(project, ctx.warnings)
+    except state.Damaged as error:
+        ctx.warn(error.message)
+        return
+    if record is None or (record["stuck"] is not None) == stuck:
+        return
+    record["stuck"] = contract.timestamp() if stuck else None
+    ctx.changing()
+    state.save_project(record)
+    ctx.did_change()
+
+
+def kept_file(name: str) -> Path:
+    """Return the file that keeps the name of an install sandbox until it is gone.
+
+    An operation record ends before that if the sandbox could not be removed, so
+    the name is kept here as well.
+    """
+    return contract.paths().install_name(contract.project_of(name) or "", name)
+
+
+def keep_name(ctx: contract.Context, name: str) -> None:
+    """Keep the name of an install sandbox until that sandbox is gone.
+
+    A failure, as with a full disk, must keep no sandbox from being stopped or
+    removed, so it is only said.
+    """
+    path = kept_file(name)
+    if path.is_file():
+        return
+    try:
+        state.write_record(path, {"format": contract.FORMAT})
+    except (contract.CabinError, OSError) as error:
+        ctx.warn(f"The name of install sandbox {name} was not kept: {error}")
+
+
+def _keep_names(ctx: contract.Context, name: str) -> None:
+    """Keep the install sandbox names that the records of a project hold.
+
+    A settled record is deleted, also if its sandbox could not be removed.
+    """
+    project = contract.project_of(name)
+    if project is None:
+        return
+    for record in unfinished(project, ctx.warnings):
+        text = json.dumps([record["sandbox"], record["data"]])
+        for found in re.findall(r'"(cabin1-[a-z0-9.-]+)"', text):
+            if sbx.is_install_name(found):
+                keep_name(ctx, found)
+
+
+def stop_sandbox(ctx: contract.Context, name: str) -> bool:
+    """Stop a sandbox and record a stuck one. False if it is stuck.
+
+    True also for a sandbox that does not exist. A settle stops the sandbox of a
+    project before it recovers, so the recorded helper names are kept here.
+    """
+    _keep_names(ctx, name)
+    client = sbx.Sbx(_limits(ctx))
+    entry = sandbox_entry(client, name)
+    if entry is not None:
+        running = entry.status != "stopped"
+        if running:
+            ctx.changing()
+        if not client.stop(name):
+            _mark_stuck(ctx, name, True)
+            return False
+        if running:
+            ctx.did_change()
+    _mark_stuck(ctx, name, False)
+    return True
+
+
 def _interrupted(project: str, warnings: list[str]) -> list[contract.OperationRecord]:
     """Return the records to settle. An unreadable one stops the caller."""
     found = []
@@ -209,7 +314,7 @@ def _command_of(
 def _stop(ctx: contract.Context, project: str) -> None:
     """Stop the project's sandbox; its name is not taken from a record."""
     name = contract.sandbox_name(project)
-    if not recovery.stop_sandbox(ctx, name):
+    if not stop_sandbox(ctx, name):
         raise contract.stuck(name)
 
 

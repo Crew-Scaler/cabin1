@@ -173,6 +173,25 @@ class ExitCodeTest(CommandCase):
 
         self.each(check)
 
+    def test_old_sbx(self) -> None:
+        """An sbx below the minimum gives 3; status, job and stop still work."""
+
+        def check(command: contract.Command) -> None:
+            if not (command.uses_sandbox or command.name in common.ALWAYS_WORK):
+                return
+            self.need_built(command)
+            made = self.make_env()
+            self.prepare(made, command)
+            made.fake.on("version", stdout="sbx version v0.56.0 abc (build 1)\n")
+            result = made.run(*common.example_argv(made, command))
+            jsoncheck.check(result.stdout, result.code, made.registry)
+            # doctor reports the old version itself, with the same exit code.
+            refused = command.uses_sandbox or command.name == "doctor"
+            expected = contract.Exit.PREREQUISITE if refused else contract.Exit.OK
+            self.assertEqual(result.code, expected, result.stdout)
+
+        self.each(check)
+
     def test_unreachable_sbx(self) -> None:
         """An sbx that does not answer gives 10; status says unknown."""
 

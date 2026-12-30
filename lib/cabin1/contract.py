@@ -593,6 +593,15 @@ class Finding:
     sandbox: str | None = None
     project: str | None = None
 
+    def as_json(self) -> dict[str, Any]:
+        """Return the finding as results show it; ``project`` is left out."""
+        return {
+            "check": self.check,
+            "effect": self.effect.value,
+            "message": self.message,
+            "sandbox": self.sandbox,
+        }
+
 
 # --- Data files of the release ----------------------------------------------
 
@@ -661,6 +670,20 @@ def image_pin(name: str = "shell") -> ImagePin:
     _require(data.get("format") == FORMAT, "images.lock format")
     image = data["images"][name]
     return ImagePin(image["reference"], image["digest"])
+
+
+def load_policy() -> dict[str, Any]:
+    """Return ``share/cabin1/policy.json``."""
+    path = share_dir() / "policy.json"
+    policy: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    if policy.get("format") != FORMAT:
+        raise ValueError("unknown format of policy.json")
+    return policy
+
+
+def version_tuple(version: str) -> tuple[int, ...]:
+    """Return a version such as 0.57.0 as numbers that compare."""
+    return tuple(int(part) for part in version.split("."))
 
 
 # --- Command interface ------------------------------------------------------

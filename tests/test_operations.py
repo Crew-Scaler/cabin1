@@ -23,7 +23,7 @@ from unittest import mock
 
 from kit import env, processes
 
-from cabin1 import contract, locks, operations, recovery, state
+from cabin1 import contract, locks, operations, state
 
 PROGRAM = Path(__file__).resolve()
 PROJECT = "t-1"
@@ -183,7 +183,7 @@ class FrameCase(unittest.TestCase):
             (state, "read_record", fake_read),
             (state, "write_record", fake_write),
             (state, "delete_record", fake_delete),
-            (recovery, "stop_sandbox", self.fake_stop),
+            (operations, "stop_sandbox", self.fake_stop),
         ):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
@@ -608,7 +608,7 @@ def toy_main(argv: list[str]) -> int:
     setattr(state, "read_record", fake_read)
     setattr(state, "write_record", fake_write)
     setattr(state, "delete_record", fake_delete)
-    setattr(recovery, "stop_sandbox", stop)
+    setattr(operations, "stop_sandbox", stop)
     setattr(contract, "discover", lambda: REGISTRY)
     return contract.main(argv, registry=REGISTRY)
 

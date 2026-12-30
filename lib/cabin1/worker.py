@@ -12,9 +12,8 @@ temporary file, so that ``start`` raises the worker's own error. For a task,
 the worker puts the fields of its error into ``data["error"]`` of the job
 record, and warnings that came after the start into ``data["warnings"]``.
 
-Beside a job record ``ID.json``, ``ID.lock`` is locked while its worker lives,
-so a ``running`` record without that lock is ``lost``, and ``ID.cancel`` asks
-the worker to end the job.
+The files beside a job record are described in ``jobrecords``, whose ``job``,
+``jobs`` and ``cancel`` are offered here as well.
 """
 
 from __future__ import annotations
@@ -37,6 +36,7 @@ from cabin1 import (
     contract,
     defaults,
     execute,
+    jobrecords,
     locks,
     operations,
     recovery,
@@ -48,9 +48,6 @@ CAFFEINATE = "/usr/bin/caffeinate"
 # A normal clock that moves this much further than the time awake, between two
 # looks of the worker, means that the host slept.
 _SLEEP_TOLERANCE_S = 5.0
-_POLL_S = 0.2
-# Added to the time limit of a stop when waiting for a cancelled job.
-_CANCEL_SPARE_S = 10
 _REPORT = "cabin1-worker "
 _BOOT = (
     "import sys\n"
@@ -64,16 +61,15 @@ _STARTED: list[subprocess.Popen[bytes]] = []
 
 Task = Callable[[contract.Context, contract.JobRecord], int]
 
+job = jobrecords.job
+jobs = jobrecords.jobs
+cancel = jobrecords.cancel
+
 
 def _command_line() -> list[str]:
     """Return how the worker is started; ``-P`` keeps the caller's folder out."""
     lib = str(Path(__file__).resolve().parents[1])
     return [sys.executable, "-P", "-c", _BOOT, lib]
-
-
-def _side(path: Path, suffix: str) -> Path:
-    """Return the lock or cancel file beside a job record."""
-    return path.with_suffix(suffix)
 
 
 def _time_in(seconds: int) -> str:
@@ -223,40 +219,6 @@ def start(
     return record
 
 
-def job(project: str, job_id: str, warnings: list[str]) -> contract.JobRecord | None:
-    """Return a job; one whose worker is gone without a result is ``lost``."""
-    path = contract.paths().job(project, job_id)
-    record = state.read_record(path, warnings)
-    if record is None or record["state"] != contract.JobState.RUNNING.value:
-        return cast("contract.JobRecord | None", record)
-    lock = _side(path, ".lock")
-    if lock.exists() and locks.is_locked(lock):
-        return cast(contract.JobRecord, record)
-    # The worker may have written its result just before it let go of the lock.
-    record = state.read_record(path, warnings)
-    if record is not None and record["state"] == contract.JobState.RUNNING.value:
-        record = {
-            **record,
-            "state": contract.JobState.LOST.value,
-            "message": "The worker ended without recording a result.",
-        }
-    return cast("contract.JobRecord | None", record)
-
-
-def jobs(project: str, warnings: list[str]) -> list[contract.JobRecord]:
-    """Return all jobs of a project, oldest first."""
-    folder = contract.paths().project(project) / "jobs"
-    found = [
-        job(project, path.stem, warnings)
-        for path in folder.glob("*.json")
-        if contract.valid_id(path.stem)
-    ]
-    return sorted(
-        (record for record in found if record is not None),
-        key=lambda record: (record["created_at"], record["id"]),
-    )
-
-
 def wait(
     project: str, job_id: str, wait_s: float, warnings: list[str] | None = None
 ) -> contract.JobRecord:
@@ -274,7 +236,7 @@ def wait(
                 )
             if record["state"] != contract.JobState.RUNNING.value or end.expired():
                 return record
-            contract.clock().sleep(min(_POLL_S, end.remaining()))
+            contract.clock().sleep(min(jobrecords.POLL_S, end.remaining()))
     finally:
         if warnings is not None:
             warnings.extend(notes)
@@ -302,34 +264,6 @@ def output(project: str, job_id: str, limit: int) -> tuple[str, str, bool]:
     out, out_cut = _read_output(paths.job_output(project, job_id, "stdout"), limit)
     err, err_cut = _read_output(paths.job_output(project, job_id, "stderr"), limit)
     return out, err, out_cut or err_cut
-
-
-def cancel(project: str, warnings: list[str] | None = None) -> list[str]:
-    """End the running work of a project for ``stop``; return the job IDs."""
-    notes: list[str] = [] if warnings is None else warnings
-    limits = state.load_limits()
-    running = contract.JobState.RUNNING.value
-    asked = [r["id"] for r in jobs(project, notes) if r["state"] == running]
-    files = {
-        item: _side(contract.paths().job(project, item), ".cancel") for item in asked
-    }
-    for path in files.values():
-        path.touch(mode=0o600)
-    end = contract.Deadline.after(
-        limits.stop_timeout_s + limits.sbx_kill_after_s + _CANCEL_SPARE_S
-    )
-    left = set(asked)
-    while left and not end.expired():
-        for item in sorted(left):
-            record = job(project, item, notes)
-            if record is None or record["state"] != running:
-                files[item].unlink(missing_ok=True)
-                left.remove(item)
-        if left:
-            contract.clock().sleep(_POLL_S)
-    if warnings is None:
-        sys.stderr.write("".join(f"{note}\n" for note in notes))
-    return asked
 
 
 # --- Inside the worker ------------------------------------------------------
@@ -560,7 +494,7 @@ class _Worker:
                 [self.sandbox], self.limits.max_running, self._running, wait_s
             )
         )
-        with place, locks.file_lock(_side(self.path, ".lock")) as held:
+        with place, locks.file_lock(jobrecords.side_file(self.path, ".lock")) as held:
             if not held:
                 raise RuntimeError(f"job {self.request['id']} has a worker already")
             if task is None:
@@ -672,14 +606,14 @@ class _Worker:
         """Look at the work until it ends or has to be ended."""
         check = contract.Deadline.after(self.limits.check_interval_s)
         while True:
-            code = work.wait(_POLL_S)
+            code = work.wait(jobrecords.POLL_S)
             if watch.slept():
                 return _End(
                     contract.JobState.LOST,
                     "The host slept while the job ran.",
                     stop=True,
                 )
-            if _side(self.path, ".cancel").exists():
+            if jobrecords.side_file(self.path, ".cancel").exists():
                 return _End(
                     contract.JobState.CANCELLED, "The job was cancelled.", stop=True
                 )
@@ -795,7 +729,7 @@ class _Worker:
         self.record["truncated"] = any(n > self.limits.output_bytes for n in sizes)
         state.write_record(self.path, self.record)
         for suffix in (".cancel", ".lock"):
-            _side(self.path, suffix).unlink(missing_ok=True)
+            jobrecords.side_file(self.path, suffix).unlink(missing_ok=True)
 
     def _settle(self, wait_s: float) -> None:
         """Carry out a stop that had to wait for this job (design 11)."""

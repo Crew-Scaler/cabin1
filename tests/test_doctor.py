@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from kit import env, jsoncheck, snapshot
+from kit import common, env, jsoncheck, snapshot
 
 from cabin1 import contract, defaults, doctor, locks, setup
 from cabin1 import state as records
@@ -67,21 +67,7 @@ class DoctorCase(unittest.TestCase):
         """Add the hardened sandbox of project t-1 and its record."""
         ident = self.fake.add_sandbox(NAME, status, **fields)
         self.fake.add_rule(NAME, "**", "deny")
-        record = {
-            "format": 1,
-            "project": "t-1",
-            "sandbox": NAME,
-            "sandbox_id": ident,
-            "created_at": "2026-12-30T00:00:00Z",
-            "image_digest": contract.image_pin().digest,
-            "cpus": 2,
-            "memory_gib": 4,
-            "disk_gib": 20,
-            "stuck": None,
-            "seed": None,
-            "last_install": None,
-            "last_submit": None,
-        }
+        record = common.project_record("t-1", ident, created_at="2026-12-30T00:00:00Z")
         folder = self.made.state / "projects" / "t-1"
         folder.mkdir(parents=True)
         (folder / "project.json").write_text(json.dumps(record), "utf-8")

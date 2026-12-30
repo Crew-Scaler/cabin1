@@ -52,6 +52,10 @@ _RELEASE_PATTERNS = ("bin/cabin1", "lib/cabin1/*.py", "share/cabin1/*")
 # Checks of the release, which the release step settles.
 _RELEASE_CHECKS = frozenset({"install-record", "release-files", "release-source"})
 
+# Shared with the check of ``defaults``, so they are below both.
+load_policy = contract.load_policy
+version_tuple = contract.version_tuple
+
 
 @dataclass(frozen=True)
 class SbxRelease:
@@ -65,20 +69,6 @@ class SbxRelease:
 
 
 # --- The host ---------------------------------------------------------------
-
-
-def load_policy() -> dict[str, Any]:
-    """Return ``share/cabin1/policy.json``."""
-    path = contract.share_dir() / "policy.json"
-    policy: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    if policy.get("format") != contract.FORMAT:
-        raise ValueError("unknown format of policy.json")
-    return policy
-
-
-def version_tuple(version: str) -> tuple[int, ...]:
-    """Return a version such as 0.57.0 as numbers that compare."""
-    return tuple(int(part) for part in version.split("."))
 
 
 def user_folder() -> Path:
@@ -134,13 +124,7 @@ def run_tool(argv: Sequence[str]) -> subprocess.CompletedProcess[str]:
 
 def finding_json(finding: contract.Finding) -> dict[str, Any]:
     """Return a finding as it appears in a result."""
-    return {
-        "check": finding.check,
-        "effect": finding.effect.value,
-        "message": finding.message,
-        "sandbox": finding.sandbox,
-        "project": finding.project,
-    }
+    return {**finding.as_json(), "project": finding.project}
 
 
 def image_state(client: sbx.Sbx) -> dict[str, Any]:

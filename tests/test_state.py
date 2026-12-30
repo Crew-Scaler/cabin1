@@ -16,6 +16,7 @@ from typing import Any
 from unittest import mock
 
 import kit
+from kit import common
 from kit.common import SHORT_LIMITS
 from kit.env import Env, capture
 
@@ -69,23 +70,11 @@ def record(number: int) -> dict[str, Any]:
 
 def project_record(name: str, **changes: Any) -> contract.ProjectRecord:
     """Return a complete project record."""
-    made: contract.ProjectRecord = {
-        "format": contract.FORMAT,
-        "project": name,
-        "sandbox": contract.sandbox_name(name),
-        "sandbox_id": "id-1",
+    fixed: dict[str, Any] = {
         "created_at": "2026-01-01T00:00:00Z",
         "image_digest": "sha256:" + "0" * 64,
-        "cpus": 2,
-        "memory_gib": 4,
-        "disk_gib": 20,
-        "stuck": None,
-        "seed": None,
-        "last_install": None,
-        "last_submit": None,
     }
-    made.update(changes)  # type: ignore[typeddict-item]
-    return made
+    return common.project_record(name, "id-1", **{**fixed, **changes})
 
 
 def failing_replace(at: int) -> Callable[[Any, Any], None]:

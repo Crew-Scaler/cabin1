@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 
 from cabin1 import contract, operations, sbx, state
@@ -36,6 +35,8 @@ REGISTRY_HOSTS = (
 _METHODS = {"GET", "HEAD"}
 _ACTIONS = {"http:request:get", "http:request:head"}
 _FORWARDING = "ssh.agentForwardingEnabled"
+
+kept_file = operations.kept_file
 
 
 def _client() -> sbx.Sbx:
@@ -66,15 +67,6 @@ def _forwarding(client: sbx.Sbx, name: str | None = None) -> list[contract.Findi
     if client.setting(_FORWARDING) == "false":
         return []
     return [_finding("ssh-agent-forwarding", "SSH agent forwarding is not off.", name)]
-
-
-def kept_file(name: str) -> Path:
-    """Return the file that keeps the name of an install sandbox until it is gone.
-
-    An operation record ends before that if the sandbox could not be removed, so
-    ``recovery`` keeps the name here as well.
-    """
-    return contract.paths().install_name(contract.project_of(name) or "", name)
 
 
 def _leftovers(ctx: contract.Context, client: sbx.Sbx) -> list[contract.Finding]:
@@ -360,11 +352,25 @@ def project_findings(
     return look(name) if look else sandbox_findings(ctx, name)
 
 
+def _require_version() -> None:
+    """Raise exit code 3 if sbx is older than the minimum (design section 3)."""
+    minimum = contract.load_policy()["sbx"]["minimum_version"]
+    version = _client().version()
+    if contract.version_tuple(version) < contract.version_tuple(minimum):
+        raise contract.CabinError(
+            contract.Exit.PREREQUISITE,
+            f"sbx {version} is older than the minimum {minimum}; only the owner "
+            "updates it.",
+            next=contract.ASK_OWNER,
+        )
+
+
 def require_ready(ctx: contract.Context, project: str | None) -> None:
-    """Raise exit code 8 if a blocked check fails for this use.
+    """Raise exit code 3 for a too old sbx, 8 if a blocked check fails for this use.
 
     Findings that do not block are added to the warnings.
     """
+    _require_version()
     found = global_findings(ctx) + module_findings(ctx)
     if project is not None:
         found += project_findings(ctx, state.load_project(project, ctx.warnings))

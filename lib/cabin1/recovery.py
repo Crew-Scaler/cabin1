@@ -16,13 +16,24 @@ from __future__ import annotations
 
 import contextlib
 import json
-import re
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from cabin1 import contract, defaults, execute, locks, operations, sbx, state, worker
+from cabin1 import (
+    contract,
+    defaults,
+    jobrecords,
+    locks,
+    operations,
+    pending,
+    sbx,
+    state,
+)
+
+# Part of the interface of this unit; a settle needs it, so it is below.
+stop_sandbox = operations.stop_sandbox
 
 # --- Sandboxes ---------------------------------------------------------------
 
@@ -31,102 +42,15 @@ def _client() -> sbx.Sbx:
     return sbx.Sbx(state.load_limits())
 
 
-def _limits(ctx: contract.Context) -> contract.Limits:
-    """Return the limits; the shipped ones if the configuration cannot be used.
-
-    Stopping a sandbox has to work with a damaged ``config.json`` as well.
-    """
-    try:
-        return state.load_limits()
-    except contract.CabinError as error:
-        ctx.warn(f"The shipped limits are used. {error.message}")
-        text = (contract.share_dir() / "limits.json").read_text("utf-8")
-        return contract.Limits.from_json(json.loads(text))
-
-
-def _entry(client: sbx.Sbx, name: str) -> sbx.SandboxInfo | None:
-    return next((entry for entry in client.ls() if entry.name == name), None)
-
-
-def _mark_stuck(ctx: contract.Context, name: str, stuck: bool) -> None:
-    """Note in the project record whether its sandbox cannot be stopped."""
-    project = contract.project_of(name)
-    if project is None or name != contract.sandbox_name(project):
-        return  # a helper sandbox has no record
-    try:
-        record = state.load_project(project, ctx.warnings)
-    except state.Damaged as error:
-        ctx.warn(error.message)
-        return
-    if record is None or (record["stuck"] is not None) == stuck:
-        return
-    record["stuck"] = contract.timestamp() if stuck else None
-    ctx.changing()
-    state.save_project(record)
-    ctx.did_change()
-
-
-def _keep_name(ctx: contract.Context, name: str) -> None:
-    """Keep the name of an install sandbox until that sandbox is gone.
-
-    A failure, as with a full disk, must keep no sandbox from being stopped or
-    removed, so it is only said.
-    """
-    path = defaults.kept_file(name)
-    if path.is_file():
-        return
-    try:
-        state.write_record(path, {"format": contract.FORMAT})
-    except (contract.CabinError, OSError) as error:
-        ctx.warn(f"The name of install sandbox {name} was not kept: {error}")
-
-
-def _keep_names(ctx: contract.Context, name: str) -> None:
-    """Keep the install sandbox names that the records of a project hold.
-
-    A settled record is deleted, also if its sandbox could not be removed.
-    """
-    project = contract.project_of(name)
-    if project is None:
-        return
-    for record in operations.unfinished(project, ctx.warnings):
-        text = json.dumps([record["sandbox"], record["data"]])
-        for found in re.findall(r'"(cabin1-[a-z0-9.-]+)"', text):
-            if sbx.is_install_name(found):
-                _keep_name(ctx, found)
-
-
-def stop_sandbox(ctx: contract.Context, name: str) -> bool:
-    """Stop a sandbox and record a stuck one. False if it is stuck.
-
-    True also for a sandbox that does not exist. A settle stops the sandbox of a
-    project before it recovers, so the recorded helper names are kept here.
-    """
-    _keep_names(ctx, name)
-    client = sbx.Sbx(_limits(ctx))
-    entry = _entry(client, name)
-    if entry is not None:
-        running = entry.status != "stopped"
-        if running:
-            ctx.changing()
-        if not client.stop(name):
-            _mark_stuck(ctx, name, True)
-            return False
-        if running:
-            ctx.did_change()
-    _mark_stuck(ctx, name, False)
-    return True
-
-
 def _stop_or_pend(ctx: contract.Context, project: str, reason: str) -> bool:
     """Stop the project's sandbox and clear its pending stops.
 
     A stop that does not finish is recorded as pending, and False returned.
     """
     if not stop_sandbox(ctx, contract.sandbox_name(project)):
-        execute.record_pending_stop(project, reason)
+        pending.record_pending_stop(project, reason)
         return False
-    execute.clear_pending_stops(project)
+    pending.clear_pending_stops(project)
     return True
 
 
@@ -174,7 +98,7 @@ def _candidate(ctx: contract.Context, project: str) -> contract.ProjectRecord | 
     """Return a record for the sandbox, if a host record holds its ID."""
     name = contract.sandbox_name(project)
     limits = state.load_limits()
-    entry = _entry(sbx.Sbx(limits), name)
+    entry = operations.sandbox_entry(sbx.Sbx(limits), name)
     if entry is None:
         return None
     backups = [
@@ -259,10 +183,10 @@ def _job_files(project: str) -> Iterator[Path]:
 
 
 def _jobs(ctx: contract.Context, project: str) -> Iterator[contract.JobRecord]:
-    """Return the readable jobs, as ``worker.job`` sees them."""
+    """Return the readable jobs, as ``jobrecords.job`` sees them."""
     for path in _job_files(project):
         try:
-            record = worker.job(project, path.stem, ctx.warnings)
+            record = jobrecords.job(project, path.stem, ctx.warnings)
         except contract.CabinError as error:
             ctx.warn(error.message)  # one unreadable job hides no other
             continue
@@ -297,7 +221,7 @@ def _lost_jobs(
         lost = _unwritten(ctx, project)  # another command may have been faster
         if not lost:
             return []
-        entry = _entry(_client(), name)
+        entry = operations.sandbox_entry(_client(), name)
         if entry and entry.id == record["sandbox_id"]:
             running = entry.status != "stopped"
             if not _stop_or_pend(ctx, project, "A job was lost."):
@@ -354,7 +278,7 @@ def _close_leftover(ctx: contract.Context, client: sbx.Sbx, name: str) -> str:
 
 def _delete_leftover(ctx: contract.Context, client: sbx.Sbx, name: str) -> str:
     """Delete an install sandbox without starting it (design section 8)."""
-    _keep_name(ctx, name)  # for later commands, if the delete fails
+    operations.keep_name(ctx, name)  # for later commands, if the delete fails
     ctx.changing()
     try:
         client.remove(name)
@@ -430,7 +354,7 @@ def _exposure(ctx: contract.Context, client: sbx.Sbx, project: str) -> list[str]
         return []
     done = []
     why = " ".join(finding.message for finding in reasons)
-    entry = _entry(client, name)
+    entry = operations.sandbox_entry(client, name)
     if entry and entry.status != "stopped":
         if not _stop_or_pend(ctx, project, why):
             raise _refused(
@@ -450,7 +374,7 @@ def _pending(
     ctx: contract.Context, project: str, wait_s: float, on_request: bool
 ) -> list[str]:
     """Carry out a pending stop, if it may be done now (design 11)."""
-    if execute.pending_stop(project) is None:
+    if pending.pending_stop(project) is None:
         return []
     name = contract.sandbox_name(project)
     if on_request:  # ``repair`` never waits for it
@@ -464,7 +388,7 @@ def _pending(
         with locks.project_lock(project, contract.Lock.JOB, wait_s, _holder(ctx)):
             pass
     # False beside a job: exec and cp keep working until it ends.
-    if not execute.settle_pending_stop(ctx, project, wait_s):
+    if not pending.settle_pending_stop(ctx, project, wait_s):
         return []
     return [f"Sandbox {name} was stopped: a stop was pending."]
 
@@ -483,7 +407,7 @@ def _seconds_since(text: object) -> float | None:
 def _idle(ctx: contract.Context, client: sbx.Sbx, project: str) -> list[str]:
     """Stop a sandbox that runs with no session or job for too long (D-7)."""
     name = contract.sandbox_name(project)
-    entry = _entry(client, name)
+    entry = operations.sandbox_entry(client, name)
     if entry is None or entry.status != "running":
         return []
     age = _seconds_since(entry.raw.get("last_used_at"))
@@ -520,7 +444,7 @@ def _sandbox(
     """
     project, name = record["project"], record["sandbox"]
     client = _client()
-    entry = _entry(client, name)
+    entry = operations.sandbox_entry(client, name)
     if record["sandbox_id"] is None:
         if entry is None or locks.holders(project):
             return [], []  # nothing is there yet, or ``create`` is at work
@@ -622,7 +546,7 @@ def _unknown(project: str) -> contract.CabinError:
 def _cancel(ctx: contract.Context, project: str) -> list[str]:
     """Ask the workers to end their jobs; return the job IDs."""
     try:
-        asked = worker.cancel(project, ctx.warnings)
+        asked = jobrecords.cancel(project, ctx.warnings)
     except contract.CabinError as error:
         # A damaged configuration or job record: ask without waiting.
         ctx.warn(error.message)
@@ -648,11 +572,11 @@ def _stop_command(ctx: contract.Context) -> dict[str, Any]:
     detail = {"cancelled": cancelled}
     ctx.step("stop")
     if not stop_sandbox(ctx, name):
-        execute.record_pending_stop(project, "`cabin1 stop` could not stop it.")
+        pending.record_pending_stop(project, "`cabin1 stop` could not stop it.")
         _audit(ctx, project, contract.Exit.REFUSED, detail)
         raise contract.stuck(name)
     ctx.step("clear")
-    execute.clear_pending_stops(project)
+    pending.clear_pending_stops(project)
     _audit(ctx, project, contract.Exit.OK, detail)
     return {"project": project, "sandbox": name, "cancelled": cancelled}
 

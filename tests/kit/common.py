@@ -7,6 +7,7 @@ import dataclasses
 import io
 import json
 from collections.abc import Callable
+from typing import Any
 
 from kit import REPO, jsoncheck, processes, snapshot
 from kit.env import Env, Result
@@ -32,6 +33,29 @@ _BAD = {
     contract.Kind.ID: "../x",
     contract.Kind.INT: "x",
 }
+
+
+def project_record(
+    name: str, ident: str | None, /, **changes: Any
+) -> contract.ProjectRecord:
+    """Return a complete record of a sandbox with the default limits."""
+    record = contract.ProjectRecord(
+        format=contract.FORMAT,
+        project=name,
+        sandbox=contract.sandbox_name(name),
+        sandbox_id=ident,
+        created_at=contract.timestamp(),
+        image_digest=contract.image_pin().digest,
+        cpus=2,
+        memory_gib=4,
+        disk_gib=20,
+        stuck=None,
+        seed=None,
+        last_install=None,
+        last_submit=None,
+    )
+    record.update(changes)  # type: ignore[typeddict-item]
+    return record
 
 
 def example_argv(env: Env, command: contract.Command) -> list[str]:

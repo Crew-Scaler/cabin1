@@ -382,6 +382,26 @@ class RequireReadyTest(DefaultsCase):
             defaults.require_ready(self.ctx, project)
         self.assertEqual(self.ctx.warnings, [])
 
+    def test_old_sbx(self) -> None:
+        """An sbx below the minimum gives 3, before any check that gives 8."""
+        self.project()
+        self.fake.add_rule(None, "example.com:443")
+        self.fake.on("version", stdout="sbx version v0.56.0 abc (build 1)\n")
+        for project in (None, "t-1"):
+            with self.assertRaises(contract.CabinError) as caught:
+                defaults.require_ready(self.ctx, project)
+            error = caught.exception
+            self.assertEqual(error.code, contract.Exit.PREREQUISITE)
+            self.assertEqual(error.next, contract.ASK_OWNER)
+            self.assertIn("0.56.0", error.message)
+            self.assertIn("0.57.0", error.message)
+
+    def test_newer_sbx_is_not_refused(self) -> None:
+        """Versions compare as numbers; a newer sbx only gets a warning elsewhere."""
+        self.project()
+        self.fake.on("version", stdout="sbx version v0.100.0 abc (build 1)\n")
+        defaults.require_ready(self.ctx, "t-1")
+
     def test_global_failure_blocks_every_project(self) -> None:
         """The message names the check."""
         self.project()

@@ -40,6 +40,9 @@ INTERFACES = {
     "jobs": "describe COMMANDS",
     "recovery": "prepare stop_sandbox rebuild_project COMMANDS",
     "status": "project_report COMMANDS",
+    "pending": "record_pending_stop pending_stop clear_pending_stops "
+    "settle_pending_stop",
+    "jobrecords": "job jobs cancel",
 }
 SBX_METHODS = (
     "version ls inspect responds create run start stop remove policy_rules deny_all "

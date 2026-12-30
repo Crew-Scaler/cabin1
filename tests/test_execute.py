@@ -21,7 +21,7 @@ from kit import common
 from kit import env as kit_env
 from kit import jsoncheck, processes
 
-from cabin1 import contract, copy, execute, locks, recovery, sbx, state
+from cabin1 import contract, copy, execute, locks, operations, recovery, sbx, state
 
 PROJECT = "t-1"
 SANDBOX = "cabin1-t-1"
@@ -39,7 +39,7 @@ def cli(argv: list[str]) -> int:
         return sbx.Sbx(state.load_limits()).stop(name)
 
     setattr(recovery, "prepare", prepare)
-    setattr(recovery, "stop_sandbox", stop_sandbox)
+    setattr(operations, "stop_sandbox", stop_sandbox)
     registry = contract.Registry.of(execute.COMMANDS + copy.COMMANDS)
     return contract.main(argv, registry=registry)
 
@@ -55,21 +55,7 @@ def make_project(made: kit_env.Env) -> str:
     digest = contract.image_pin().digest
     sandbox_id = made.fake.add_sandbox(SANDBOX, image_digest=digest)
     made.fake.add_rule(SANDBOX, "**", "deny")
-    record = contract.ProjectRecord(
-        format=contract.FORMAT,
-        project=PROJECT,
-        sandbox=SANDBOX,
-        sandbox_id=sandbox_id,
-        created_at=contract.timestamp(),
-        image_digest=digest,
-        cpus=2,
-        memory_gib=4,
-        disk_gib=20,
-        stuck=None,
-        seed=None,
-        last_install=None,
-        last_submit=None,
-    )
+    record = common.project_record(PROJECT, sandbox_id, image_digest=digest)
     with mock.patch.object(contract, "state_root", lambda: made.state):
         state.save_project(record)
     configure(made)
@@ -465,7 +451,7 @@ class PendingStopTest(Host):
             self.called.append(name)
             return stops
 
-        with mock.patch.object(recovery, "stop_sandbox", stop_sandbox):
+        with mock.patch.object(operations, "stop_sandbox", stop_sandbox):
             return execute.settle_pending_stop(self.context(), PROJECT, 0)
 
     def test_record_and_clear(self) -> None:

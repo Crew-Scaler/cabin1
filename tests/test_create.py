@@ -434,6 +434,7 @@ class HostCase(CreateCase):
                 {"PATH": f"{self.fake.program.parent}:{env.SYSTEM_PATH}"},
             ),
             mock.patch.object(recovery, "stop_sandbox", stop_sandbox),
+            mock.patch.object(operations, "stop_sandbox", stop_sandbox),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -603,5 +604,6 @@ class PackageEnvironmentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     recovery.stop_sandbox = stop_sandbox
+    operations.stop_sandbox = stop_sandbox
     recovery.prepare = prepare
     sys.exit(contract.main(sys.argv[1:]))

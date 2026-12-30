@@ -247,15 +247,6 @@ def _blocked(check: str, message: str, name: str) -> contract.Finding:
     return contract.Finding(check, contract.Effect.BLOCKED, message, sandbox=name)
 
 
-def _shown(finding: contract.Finding) -> dict[str, Any]:
-    return {
-        "check": finding.check,
-        "effect": finding.effect.value,
-        "message": finding.message,
-        "sandbox": finding.sandbox,
-    }
-
-
 def _project_of(finding: contract.Finding) -> str | None:
     return finding.project or contract.project_of(finding.sandbox or "")
 
@@ -391,7 +382,7 @@ class _View:
             "error": problem,
             "sandbox": sandbox,
             "helper_sandboxes": self.helpers(project),
-            "drift": [_shown(finding) for finding in drift],
+            "drift": [finding.as_json() for finding in drift],
             "drift_checked": checked and self.checked,
             "jobs": _jobs(ctx, project),
             "operations": _operations(ctx, project),
@@ -423,7 +414,7 @@ class _View:
             if not one and contract.project_of(name) not in (None, *reported)
         ]
         return {
-            "drift": [_shown(finding) for finding in others],
+            "drift": [finding.as_json() for finding in others],
             "drift_checked": self.checked,
             "unrecorded_sandboxes": unrecorded,
             "disk": self.live.ask("the disk use", client.disk_usage),

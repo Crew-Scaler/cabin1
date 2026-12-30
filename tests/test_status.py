@@ -73,22 +73,7 @@ class StatusCase(unittest.TestCase):
         if box:
             ident = self.fake.add_sandbox(sandbox, box)
             self.fake.add_rule(sandbox, "**", "deny")
-        record = contract.ProjectRecord(
-            format=contract.FORMAT,
-            project=project,
-            sandbox=sandbox,
-            sandbox_id=ident,
-            created_at=contract.timestamp(),
-            image_digest=contract.image_pin().digest,
-            cpus=2,
-            memory_gib=4,
-            disk_gib=20,
-            stuck=None,
-            seed=None,
-            last_install=None,
-            last_submit=None,
-        )
-        record.update(changes)  # type: ignore[typeddict-item]
+        record = common.project_record(project, ident, **changes)
         state.save_project(record)
         return record
 
