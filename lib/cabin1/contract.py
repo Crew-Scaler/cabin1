@@ -14,8 +14,9 @@ are collected with ``declared``:
 ``TASKS``    ``{name: (Context, JobRecord) -> exit code}``, run by the worker
 
 Owner configuration is ``config.json`` in the state folder:
-``{"format": 1, "limits": {name: value}}``. It can only tighten the shipped
-limits.
+``{"format": 1, "limits": {name: value}, "keep_awake": bool}``. Both keys may
+be left out. The limits can only tighten the shipped ones. ``keep_awake`` is
+true by default; false means that a worker does not start ``caffeinate``.
 """
 
 # One file on purpose: unit C0 owns this module only, and every unit reads it.

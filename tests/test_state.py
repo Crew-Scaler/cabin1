@@ -527,6 +527,72 @@ class LimitsTest(StateTest):
                 state.load_limits()
 
 
+class KeepAwakeTest(StateTest):
+    """The owner can turn off keeping the host awake (D-14)."""
+
+    def configure(self, content: Any) -> None:
+        """Write the owner configuration."""
+        state.write_record(
+            contract.paths().config, {"format": contract.FORMAT, **content}
+        )
+
+    def ask(self) -> tuple[bool, str]:
+        """Return the answer and the warnings."""
+        warnings: list[str] = []
+        return state.keep_awake(warnings), " ".join(warnings)
+
+    def test_default(self) -> None:
+        """On without a configuration and without the key."""
+        self.assertEqual(self.ask(), (True, ""))
+        self.configure({"limits": {"cpus": 1}})
+        self.assertEqual(self.ask(), (True, ""))
+
+    def test_set(self) -> None:
+        """Both values are obeyed, and the limits still load beside them."""
+        for value in (False, True):
+            self.configure({"keep_awake": value, "limits": {"cpus": 1}})
+            self.assertEqual(self.ask(), (value, ""))
+            self.assertEqual(state.load_limits().cpus, 1)
+
+    def test_wrong_value(self) -> None:
+        """Refused by load_limits; it does not turn anything off."""
+        values: tuple[object, ...] = (0, "false", None, [])
+        for value in values:
+            with self.subTest(value=value):
+                self.configure({"keep_awake": value})
+                with self.assertRaises(contract.CabinError) as caught:
+                    state.load_limits()
+                self.assertEqual(caught.exception.code, contract.Exit.PREREQUISITE)
+                self.assertIn("keep_awake", caught.exception.message)
+                on, warnings = self.ask()
+                self.assertTrue(on)
+                self.assertIn("kept awake", warnings)
+
+    def test_damaged(self) -> None:
+        """A damaged file leaves it on, also if it said false, and says so."""
+        self.configure({"keep_awake": False})
+        contract.paths().config.write_bytes(b'{"keep_awake": false')
+        for _ in range(2):
+            on, warnings = self.ask()
+            self.assertTrue(on)
+            self.assertIn("kept awake", warnings)
+
+    def test_unreadable_or_newer(self) -> None:
+        """What cannot be read is never taken for false, and nothing is raised."""
+        path = contract.paths().config
+        self.configure({"keep_awake": False})
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        on, warnings = self.ask()
+        self.assertTrue(on)
+        self.assertIn("kept awake", warnings)
+        path.chmod(0o600)
+        path.write_bytes(NEWER)
+        on, warnings = self.ask()
+        self.assertTrue(on)
+        self.assertIn("kept awake", warnings)
+
+
 class ProjectTest(StateTest):
     """Project records."""
 

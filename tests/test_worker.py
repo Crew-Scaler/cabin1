@@ -219,8 +219,13 @@ class FakeSbx:
         return [sbx.SandboxInfo(SANDBOX, "id-1", status, "")]
 
 
+_real_read = state.read_record
+
+
 def _read_record(path: Path, warnings: list[str]) -> dict[str, Any] | None:
-    del warnings  # the fake finds no damaged file
+    if path == contract.paths().config:  # damage of it is handled for real
+        return _real_read(path, warnings)
+    # The fake finds no damaged file.
     if not path.exists():
         return None
     found: dict[str, Any] = json.loads(path.read_text("utf-8"))
@@ -705,6 +710,27 @@ class StartTest(WorkerCase):
         record = self.start()
         self.assertEqual(record["state"], "running")
         self.assertIn("awake", " ".join(self.ctx.warnings))
+
+    def test_keep_awake_turned_off(self) -> None:
+        """With "keep_awake": false no caffeinate is started (D-14)."""
+        config = self.world.state / "config.json"
+        config.write_text('{"format": 1, "keep_awake": false}', "utf-8")
+        # A missing program would be warned about if it were started.
+        self.world.caffeinate.unlink()
+        record = self.start()
+        self.assertEqual(record["state"], "running")
+        self.assertEqual(self.ctx.warnings, [])
+        self.world.set(exit=0)
+        self.assertEqual(self.ended(record)["state"], "succeeded")
+
+    def test_damaged_configuration_keeps_awake(self) -> None:
+        """The host is kept awake, the caller is told, and the job ends well."""
+        (self.world.state / "config.json").write_text('{"keep_awake": false', "utf-8")
+        record = self.start()
+        self.until(lambda: self.world.events("caffeinate"))
+        self.assertIn("kept awake", " ".join(self.ctx.warnings))
+        self.world.set(exit=0)
+        self.assertEqual(self.ended(record)["state"], "succeeded")
 
 
 class RefusedStartTest(WorkerCase):

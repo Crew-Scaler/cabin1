@@ -412,8 +412,12 @@ class _TaskWork:
 def _awake(ctx: contract.Context) -> Iterator[None]:
     """Keep the host from sleeping when idle (D-14) until the block ends.
 
-    With ``-w`` caffeinate also ends when the worker is killed.
+    The owner can turn this off. With ``-w`` caffeinate also ends when the
+    worker is killed.
     """
+    if not state.keep_awake(ctx.warnings):
+        yield
+        return
     try:
         # pylint: disable-next=consider-using-with  # ended below
         helper = subprocess.Popen(  # nosec B603  # fixed command line

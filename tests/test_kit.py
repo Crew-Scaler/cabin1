@@ -15,11 +15,12 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import kit
 from kit import clock, common, env, guard, jsoncheck, processes, snapshot, toy
 
-from cabin1 import contract
+from cabin1 import contract, defaults
 
 ERROR: dict[str, Any] = {
     "ok": False,
@@ -101,6 +102,7 @@ class FakeSbxTest(KitCase):
             ["policy", "approval", "allow", "x", "--no-input"],
             ["secret", "set", "--no-input"],
             ["daemon", "stop"],
+            ["daemon", "restart", "--no-input"],
         ):
             with self.subTest(argv=argv):
                 made = self.make_env(expect_violations=True)
@@ -192,6 +194,87 @@ class FakeSbxTest(KitCase):
         self.assertIn(b"prompts are disabled", refused.stderr)
         self.assertEqual(self.sbx(made, *remove, "--force").returncode, 0)
         self.assertNotIn(rule, made.fake.rules())
+
+    def test_rules_by_source(self) -> None:
+        """--source also copes with a rule that has no provenance."""
+        made = self.make_env()
+        self.create(made, "cabin1-t-1")
+        self.assertTrue([r for r in made.fake.rules() if "provenance" not in r])
+        for source, expected in (("kit", []), ("added", [["**"]])):
+            done = self.sbx(
+                made,
+                "policy",
+                "ls",
+                "cabin1-t-1",
+                "--json",
+                "--source",
+                source,
+                "--no-input",
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            rules = json.loads(done.stdout)["rules"]
+            self.assertEqual([r["resources"] for r in rules], expected, source)
+
+    def allow(self, made: env.Env, name: str, resource: str) -> None:
+        """Allow reading from a registry the way cabin1 does."""
+        done = self.sbx(
+            made,
+            "policy",
+            "allow",
+            "network",
+            "--sandbox",
+            name,
+            resource,
+            "--method",
+            "GET,HEAD",
+            "--no-input",
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_method_rules_have_the_fields_of_sbx(self) -> None:
+        """Rules carry methods and actions as in the samples of sbx 0.57.0."""
+        made = self.make_env()
+        self.create(made, "cabin1-t-1")
+        self.allow(made, "cabin1-t-1", "pypi.org:443")
+        deny, allow = made.fake.rules()[-2:]
+        self.assertEqual(allow["methods"], ["GET", "HEAD"])
+        self.assertEqual(allow["actions"], ["http:request:get", "http:request:head"])
+        self.assertEqual(
+            allow["http_targets"], [{"host": "pypi.org:443", "path": "/**"}]
+        )
+        self.assertNotIn("methods", deny)
+        self.assertEqual(deny["actions"], ["net:connect:tcp", "net:connect:udp"])
+
+    def test_the_real_checks_pass(self) -> None:
+        """cabin1.defaults accepts the replaced sbx without any scripting."""
+        made = self.make_env()
+        project, install = "cabin1-t-1", "cabin1-t-1.install-ab12"
+        self.create(made, project)
+        ctx = contract.Context(toy.REGISTRY.get("good"), {})
+        path = f"{made.fake.program.parent}:{env.SYSTEM_PATH}"
+        with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.object(
+            contract, "state_root", lambda: made.state
+        ):
+            defaults.require_ready(ctx, None)
+            self.assertEqual(defaults.sandbox_findings(ctx, project), [])
+            made.fake.add_sandbox(install)
+            for host in defaults.REGISTRY_HOSTS:
+                self.allow(made, install, host)
+            found = defaults.sandbox_findings(ctx, install, install=True)
+        self.assertEqual(found, [])
+        self.assertEqual(ctx.warnings, [])
+
+    def test_outputs_follow_the_samples(self) -> None:
+        """df and daemon status answer in the shape of sbx 0.57.0."""
+        made = self.make_env()
+        usage = self.sbx(made, "df", "--format", "json", "--no-input")
+        self.assertEqual(
+            sorted(json.loads(usage.stdout)),
+            ["containers", "images", "summaries", "volumes"],
+        )
+        status = self.sbx(made, "daemon", "status", "--no-input").stdout.decode()
+        for word in ("Status:", "running", "Socket:", "Logs:"):
+            self.assertIn(word, status)
 
     def test_foreign_rule(self) -> None:
         """A rule that cabin1 did not add can be shown (T-87)."""
@@ -480,6 +563,29 @@ class StateFolderTest(KitCase):
             made.state.is_relative_to(kit.REPO / ".cabin1-local/test-state")
         )
         self.assertEqual(made.run("where").data["state"], str(made.state))
+
+    def test_the_real_caffeinate_is_not_started(self) -> None:
+        """A worker of cabin1 under test gets a helper that ends at once."""
+        made = self.make_env()
+        # Imported the way the worker process imports it.
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "from cabin1 import worker; print(worker.CAFFEINATE)"
+        )
+        shown = subprocess.run(  # nosec B603  # cabin1 under test
+            [sys.executable, "-P", "-c", code, str(kit.REPO / "lib")],
+            env=made.environ(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        helper = shown.stdout.strip()
+        self.assertNotEqual(helper, "/usr/bin/caffeinate")
+        done = subprocess.run(  # nosec B603  # the replacement of the kit
+            [helper, "-i", "-w", str(os.getpid())], timeout=10, check=False
+        )
+        self.assertEqual(done.returncode, 0)
 
     def test_fails_when_the_real_folder_would_be_used(self) -> None:
         """Must fail: an access to the real state folder."""

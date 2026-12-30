@@ -5,9 +5,8 @@ keeps sandboxes and rules in a small state file, records every call, and can
 hang, fail or answer with anything on request.
 
 Not taken from samples, so to be checked against the real sbx: the output of
-``settings get``, ``df``, ``daemon status`` and ``daemon logs``, the listing for
-``policy ls --source kit``, and that ``rm`` needs ``--force`` as ``policy rm``
-does.
+``daemon logs``, the listing for ``policy ls --source kit``, and that ``rm``
+needs ``--force`` as ``policy rm`` does.
 """
 
 from __future__ import annotations
@@ -49,6 +48,7 @@ _NEVER = (
     ["secret", "set"],
     ["policy", "reset"],
     ["daemon", "stop"],
+    ["daemon", "restart"],
 )
 
 
@@ -136,7 +136,11 @@ def _new_sandbox(status: str = "running", **fields: Any) -> dict[str, Any]:
 
 
 def _rule(
-    sandbox: str | None, resource: str, decision: str, resource_type: str
+    sandbox: str | None,
+    resource: str,
+    decision: str,
+    resource_type: str,
+    methods: Sequence[str] = (),
 ) -> dict[str, Any]:
     ident = str(uuid.uuid4())
     scope = f"sandbox:{sandbox}" if sandbox else "global"
@@ -156,6 +160,12 @@ def _rule(
     }
     if sandbox:
         rule["sandbox_id"] = sandbox
+    if resource_type == "network":
+        rule["actions"] = ["net:connect:tcp", "net:connect:udp"]
+    if methods:
+        rule["actions"] = [f"http:request:{method.lower()}" for method in methods]
+        rule["methods"] = list(methods)
+        rule["http_targets"] = [{"host": resource, "path": "/**"}]
     return rule
 
 
@@ -170,7 +180,9 @@ class FakeSbx:
         state = {
             "sandboxes": {},
             "rules": [r for r in rules if r["scope"] == "global"],
-            "settings": {"ssh.agentForwardingEnabled": "false"},
+            "settings": {
+                "ssh.agentForwardingEnabled": _sample("settings-get.txt").strip()
+            },
             "faults": [],
         }
         (data / "state.json").write_text(json.dumps(state), "utf-8")
@@ -412,7 +424,9 @@ def _policy(state: dict[str, Any], words: list[str], flags: dict[str, str]) -> A
             rules = [r for r in rules if r.get("sandbox_id") in (None, words[2])]
         if flags.get("--source"):
             rules = [
-                r for r in rules if r["provenance"]["created_via"] == flags["--source"]
+                r
+                for r in rules
+                if r.get("provenance", {}).get("created_via") == flags["--source"]
             ]
         return 0, json.dumps({"rules": rules}, indent=2) + "\n", ""
     if action == "log":
@@ -424,8 +438,9 @@ def _policy(state: dict[str, Any], words: list[str], flags: dict[str, str]) -> A
     if name is not None and name not in state["sandboxes"]:
         return _missing(name, "err-inspect-missing.txt", 1)
     if action in ("allow", "deny"):
+        methods = [m for m in flags.get("--method", "").split(",") if m]
         kind = "http" if "--method" in flags else "network"
-        state["rules"].append(_rule(name, words[3], action, kind))
+        state["rules"].append(_rule(name, words[3], action, kind, methods))
         return 0, "", ""
     if action == "rm":
         if "--force" not in flags:
@@ -469,8 +484,8 @@ def _fixed(_s: dict[str, Any], words: list[str], _f: dict[str, str]) -> Answer:
         "secret ls": lambda: _sample("secret-ls-empty.txt"),
         "mcp ls": lambda: _sample("mcp-ls-empty.txt"),
         "template ls": lambda: _sample("template-ls.txt"),
-        "df": lambda: "{}\n",
-        "daemon status": lambda: "running\n",
+        "df": lambda: _sample("df.json"),
+        "daemon status": lambda: _sample("daemon-status.txt"),
         "daemon logs": lambda: "",
     }
     for count in (2, 1):

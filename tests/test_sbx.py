@@ -17,7 +17,7 @@ from unittest import mock
 
 import kit
 from kit import env
-from kit.fakesbx import FakeSbx
+from kit.fakesbx import SAMPLES, FakeSbx
 from kit.guard import FAKE_MARKER
 
 from cabin1 import contract, sbx
@@ -228,8 +228,12 @@ class ReadTest(SbxCase):
         self.assertEqual(client.setting("ssh.agentForwardingEnabled"), "false")
         self.assertEqual(client.secrets(), [])
         self.assertEqual(client.mcp_servers(), [])
-        self.assertEqual(client.disk_usage(), {})
-        self.assertEqual(client.daemon_status(), "running\n")
+        self.assertEqual(
+            client.disk_usage(), json.loads((SAMPLES / "df.json").read_text("utf-8"))
+        )
+        self.assertEqual(
+            client.daemon_status(), (SAMPLES / "daemon-status.txt").read_text("utf-8")
+        )
         self.assertEqual(client.daemon_log(20), "")
         self.assertIn(["daemon", "logs", "-n", "20", "--no-input"], self.argvs())
         (template,) = client.templates()
@@ -273,9 +277,6 @@ class ReadTest(SbxCase):
         kinds = {r["resource_type"] for r in client.policy_rules(INSTALL)}
         self.assertLessEqual({"http", "network"}, kinds)
         client.policy_rules(None)
-        # The replaced sbx crashes on --source (kit bug: a sample rule has no
-        # provenance), so this answer is scripted.
-        self.script_source(self.fake)
         self.assertEqual(client.policy_rules(INSTALL, source="kit"), [])
         self.assertIn(
             ["policy", "ls", INSTALL, "--json", "--source", "kit", "--no-input"],
@@ -668,10 +669,7 @@ class ChangeTest(SbxCase):
             client.set_setting("-x", "1")
 
     def test_never_restarts_the_daemon(self) -> None:
-        """No method does, also when stop and rm hang (design section 11).
-
-        The replaced sbx does not refuse this call yet, so it is checked here.
-        """
+        """No method does, also when stop and rm hang (design section 11)."""
         client = self.client(stop_timeout_s=1)
         client.set_setting("ssh.agentForwardingEnabled", "false")
         client.daemon_status()

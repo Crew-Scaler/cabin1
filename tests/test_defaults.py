@@ -82,9 +82,6 @@ class DefaultsCase(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
-        # The replaced sbx crashes on --source (kit bug: a sample rule has no
-        # provenance), so "no kit rules" is scripted.
-        test_sbx.ReadTest.script_source(self.fake)
         self.ctx = contract.Context(COMMAND, {})
 
     def load_project(self, project: str, _: list[str]) -> dict[str, Any] | None:

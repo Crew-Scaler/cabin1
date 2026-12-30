@@ -17,7 +17,11 @@ from typing import Any
 from kit import guard
 from kit.clock import OffsetClock
 
-from cabin1 import contract
+from cabin1 import contract, worker
+
+# Stands in for caffeinate: it takes any arguments and ends at once, so that no
+# test keeps the host awake or leaves a process behind.
+_CAFFEINATE = "/usr/bin/true"
 
 
 def _at_step(command: str, name: str) -> None:
@@ -65,6 +69,7 @@ def install() -> None:
     _track_children()
     contract.state_root = lambda: state
     contract.CLOCK = OffsetClock(Path(os.environ["CABIN1_TEST_CLOCK"]))
+    worker.CAFFEINATE = _CAFFEINATE
     declared = contract.Context.step
 
     def step(ctx: contract.Context, name: str) -> None:

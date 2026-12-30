@@ -1,0 +1,59 @@
+{
+  "containers": [],
+  "images": [
+    {
+      "containers": 0,
+      "created_at": "2026-12-29T23:36:00.236101Z",
+      "id": "sha256:624481887ca79c7a461b0b68e258733253ca4a9a9eeac7bcc0534ad04f977bdd",
+      "names": [
+        "dhi.io/sbx-templates:shell",
+        "docker.io/library/sandbox-kit-assembled:ad4c07ac1e49575a"
+      ],
+      "shared_size": 0,
+      "size": 1599821454,
+      "unique_size": 1599821454
+    },
+    {
+      "containers": 0,
+      "created_at": "2026-12-29T23:33:18.271692Z",
+      "id": "sha256:0e9c66ad830069635e650ce1a0577b32b70f9657ead6ac3dc04933c7438cf18a",
+      "names": [
+        "docker.io/sbx/shell@sha256:0e9c66ad830069635e650ce1a0577b32b70f9657ead6ac3dc04933c7438cf18a"
+      ],
+      "shared_size": 0,
+      "size": 977760626,
+      "unique_size": 977760626
+    }
+  ],
+  "summaries": [
+    {
+      "active": 0,
+      "reclaimable": 2577582080,
+      "size": 2577582080,
+      "total_count": 2,
+      "type": "Images"
+    },
+    {
+      "active": 0,
+      "reclaimable": 0,
+      "size": 0,
+      "total_count": 0,
+      "type": "Containers"
+    },
+    {
+      "active": 0,
+      "reclaimable": 0,
+      "size": 0,
+      "total_count": 0,
+      "type": "Local Volumes"
+    },
+    {
+      "active": 0,
+      "reclaimable": 0,
+      "size": 0,
+      "total_count": 0,
+      "type": "Kit Registry Cache"
+    }
+  ],
+  "volumes": []
+}

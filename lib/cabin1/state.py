@@ -335,8 +335,9 @@ def delete_record(path: Path) -> None:
 def load_limits() -> contract.Limits:
     """Return the shipped limits, tightened by the owner configuration.
 
-    A looser value has no effect. An unknown name or a value that is not a
-    whole number of at least the minimum is refused (exit code 3).
+    A looser value has no effect. An unknown name, a value that is not a whole
+    number of at least the minimum, or a ``keep_awake`` that is not true or
+    false is refused (exit code 3).
     """
     shipped = contract.Limits.from_json(
         json.loads((contract.share_dir() / "limits.json").read_text("utf-8"))
@@ -344,6 +345,8 @@ def load_limits() -> contract.Limits:
     config = read_record(contract.paths().config, [])
     if config is None:
         return shipped
+    if not isinstance(config.get("keep_awake", True), bool):
+        raise _bad_config("keep_awake is not true or false")
     wanted = config.get("limits", {})
     values = dataclasses.asdict(shipped)
     if not isinstance(wanted, dict):
@@ -359,6 +362,29 @@ def load_limits() -> contract.Limits:
         tighter = max if name in _HIGHER_IS_TIGHTER else min
         values[name] = tighter(values[name], value)
     return contract.Limits(**values)
+
+
+def keep_awake(warnings: list[str]) -> bool:
+    """Tell whether the owner lets a worker keep the host awake (D-14).
+
+    Only a readable ``"keep_awake": false`` turns it off. A configuration that
+    cannot be used leaves it on and is reported in ``warnings``; nothing is
+    raised for it, so that a job is not held up by this setting.
+    """
+    path = contract.paths().config
+    try:
+        config = read_record(path, warnings)
+    except contract.CabinError as error:
+        problem = error.message
+    except OSError as error:
+        problem = f"{path} cannot be read: {error.strerror}."
+    else:
+        value = True if config is None else config.get("keep_awake", True)
+        if isinstance(value, bool):
+            return value
+        problem = f"In {path}, keep_awake is not true or false."
+    warnings.append(f"The host is kept awake, as by default. {problem}")
+    return True
 
 
 def _is_project(project: str) -> Check:
