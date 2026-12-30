@@ -9,8 +9,11 @@ run ``cp`` without a prompt, so it must neither overwrite the owner's files nor
 send them into a sandbox. Host files are reached from open folders, one name at
 a time, and no symbolic link is followed.
 
-Everything that comes out of a sandbox is untrusted: the archive is checked with
-the rules of publishing before anything is written, and written file by file.
+Everything that comes out of a sandbox is untrusted. The headers of the archive
+are walked here before ``tarfile`` reads any of them, because what it refuses
+depends on the release of Python. Members are then read one at a time, checked
+with the limits and the rules of publishing before anything is written, and
+written file by file.
 """
 
 # Declarations of different units look alike on purpose.
@@ -35,9 +38,27 @@ from cabin1 import contract, execute, paths, sbx, state
 
 # The exit status with which the packing script says that there is no source.
 _MISSING = 44
+# The most bytes of one pax or long-name header of an export.
+_HEADER_MAX = 64 * 1024
+# The headers that describe the member after them; tarfile reads both pax
+# types alike.
+_EXTENDED = {
+    tarfile.XHDTYPE: "pax",
+    tarfile.SOLARIS_XHDTYPE: "pax",
+    tarfile.GNUTYPE_LONGNAME: "name",
+    tarfile.GNUTYPE_LONGLINK: "link",
+}
+# The pax records of the one sparse format that is accepted (0.1).
+_SPARSE = frozenset(
+    b"GNU.sparse." + name
+    for name in (b"map", b"size", b"realsize", b"name", b"numblocks")
+)
+# Makes the error for an archive from what was sent.
+_Odd = Callable[[str], contract.CabinError]
 
-# The three scripts run with the Python of the sandbox image. Extracting as the
-# sandbox user makes the files its own; the archive carries no owner.
+# The three scripts run with the Python of the sandbox image, isolated (-I), so
+# that no file of the project is imported as a module. Extracting as the sandbox
+# user makes the files its own; the archive carries no owner.
 # Arguments: destination folder, temporary name in it, number of entries.
 _UNPACK = """
 import os, shutil, sys, tarfile
@@ -102,23 +123,30 @@ def _unreadable(sandbox: str, why: str) -> contract.CabinError:
     )
 
 
-class _TooLarge(contract.CabinError):
-    """What the sandbox sends is larger than the owner allows."""
-
-
-def _too_large(sandbox: str, what: str, limit: int) -> _TooLarge:
+def _over(sandbox: str, what: str, name: str, limit: int) -> contract.CabinError:
+    """The error for what passes a limit of the owner; ``what`` ends before it."""
     project = contract.project_of(sandbox)
-    return _TooLarge(
+    unit = " bytes" if name.endswith("_bytes") else ""
+    return contract.CabinError(
         contract.Exit.REFUSED,
-        f"Nothing was written: {what} more than copy_out_max_bytes ({limit} bytes).",
+        f"Nothing was written: {what} more than {name} ({limit}{unit}).",
         next=execute.look(project) if project else contract.ASK_OWNER,
     )
 
 
+def _printable(path: str) -> str:
+    """Return a path that a result can hold, shortened."""
+    text = path.encode("utf-8", "backslashreplace").decode("utf-8")
+    return text if len(text) <= 300 else f"{text[:300]}..."
+
+
 def _unsafe(found: Sequence[paths.Problem], refuse: _Refuse = _invalid) -> NoReturn:
     first = found[0]
-    error = refuse(f"Not copied: {first.path!r} is refused ({first.reason})")
-    error.data["problems"] = [{"path": p.path, "reason": p.reason} for p in found[:100]]
+    shown = _printable(first.path)
+    error = refuse(f"Not copied: {shown!r} is refused ({first.reason})")
+    error.data["problems"] = [
+        {"path": _printable(p.path), "reason": p.reason} for p in found[:100]
+    ]
     raise error
 
 
@@ -311,10 +339,10 @@ def _send(ctx: contract.Context, sandbox: str, upload: _Upload) -> None:
                     _add(archive, top, item)
         data.seek(0)
         _step(ctx, "copy")
-        unpack = ["python3", "-c", _UNPACK, destination, stage, count]
+        unpack = ["python3", "-I", "-c", _UNPACK, destination, stage, count]
         _run(ctx, sandbox, unpack, stdin=data)
     _step(ctx, "rename")
-    _run(ctx, sandbox, ["python3", "-c", _MOVE, destination, stage])
+    _run(ctx, sandbox, ["python3", "-I", "-c", _MOVE, destination, stage])
 
 
 def send_files(
@@ -469,17 +497,143 @@ def _check_export(project: str, parts: tuple[str, ...], source: PurePosixPath) -
             _existing(inner, source.name, shown, target.refuse)
 
 
-def _members(sandbox: str, data: BinaryIO) -> tuple[tarfile.TarFile, tarfile.TarInfo]:
-    """Open what the sandbox sent and return its archive and top entry."""
+def _number(odd: _Odd, text: bytes) -> int:
+    """Read a size of a pax record: digits only, however tarfile would read it."""
+    if text[:1] == b"-" and text[1:].isdigit():
+        raise odd("a file of negative size")
+    if not text.isdigit() or len(text) > 18:
+        raise odd("a size that is not a number")
+    return int(text)
+
+
+def _records(odd: _Odd, body: bytes) -> dict[bytes, bytes]:
+    """Read a pax header: records "length key=value\\n" and nothing else."""
+    records: dict[bytes, bytes] = {}
+    start = 0
+    while start < len(body):
+        space = body.find(b" ", start, start + 8)
+        digits = body[start:space] if space > start else b""
+        stop = start + int(digits) if digits.isdigit() else 0
+        key, equals, value = body[space + 1 : stop - 1].partition(b"=")
+        ended = space + 1 < stop <= len(body) and body[stop - 1 : stop] == b"\n"
+        if not (ended and key and equals) or key in records:
+            raise odd("a damaged pax header")
+        records[key] = value
+        start = stop
+    return records
+
+
+def _check_map(odd: _Odd, text: bytes, size: int, stored: int) -> None:
+    """A sparse map: pieces in order, within the file and the stored bytes."""
+    numbers = [_number(odd, number) for number in text.split(b",")]
+    end = used = 0
+    for start, length in zip(numbers[::2], numbers[1::2]):
+        if start < end or start + length > size:
+            raise odd("a damaged sparse file")
+        end = start + length
+        used += length
+    if len(numbers) % 2 or used > stored:
+        raise odd("a damaged sparse file")
+
+
+def _stored(odd: _Odd, info: tarfile.TarInfo, records: dict[bytes, bytes]) -> int:
+    """Return the bytes of content that follow a member header; check them."""
+    stored = _number(odd, records[b"size"]) if b"size" in records else info.size
+    sparse = {key for key in records if key.startswith(b"GNU.sparse.")}
+    if sparse:
+        keys = (b"GNU.sparse.size", b"GNU.sparse.realsize")
+        sizes = {_number(odd, records[key]) for key in keys if key in records}
+        plain = info.isreg() and b"size" not in records and sparse <= _SPARSE
+        if not plain or b"GNU.sparse.map" not in records or len(sizes) > 1:
+            raise odd("an unusual sparse file")
+        size = sizes.pop() if sizes else stored
+        _check_map(odd, records[b"GNU.sparse.map"], size, stored)
+    # tarfile skips content only after a file or a type that it does not know.
+    if stored and not info.isreg() and info.type in tarfile.SUPPORTED_TYPES:
+        raise odd("content for what is not a file")
+    return stored
+
+
+def _blocks(size: int) -> int:
+    """Return the bytes that a content of ``size`` takes in an archive."""
+    return (size + tarfile.BLOCKSIZE - 1) // tarfile.BLOCKSIZE * tarfile.BLOCKSIZE
+
+
+def _header(odd: _Odd, block: bytes) -> tarfile.TarInfo:
+    """Read one header block, with the parser that ``tarfile`` uses for it."""
     try:
-        # pylint: disable-next=consider-using-with  # closed by the caller
-        archive = tarfile.open(fileobj=data, mode="r:")
-        members = archive.getmembers()
-    except (tarfile.TarError, ValueError, EOFError) as error:
-        raise _unreadable(sandbox, "something that is not an archive") from error
-    if not members or members[0].name != ".":
-        raise _unreadable(sandbox, "an unexpected archive")
-    return archive, members[0]
+        info = tarfile.TarInfo.frombuf(block, "utf-8", "surrogateescape")
+    except (tarfile.HeaderError, ValueError) as error:
+        raise odd("something that is not an archive") from error
+    if info.size < 0:
+        raise odd("a file of negative size")
+    if info.type == tarfile.XGLTYPE:  # tarfile copies it into every member
+        raise odd("a pax global header")
+    if info.type == tarfile.GNUTYPE_SPARSE:
+        raise odd("a sparse file of the old format")
+    return info
+
+
+def _scan(sandbox: str, data: BinaryIO, most: int) -> None:
+    """Walk the headers of an export before ``tarfile`` reads any of them.
+
+    Refuse what makes it run on, hold more than the archive or recurse, and
+    more than ``most`` entries below the top. Reading stops at the first.
+    """
+    odd: _Odd = functools.partial(_unreadable, sandbox)
+    end = data.seek(0, os.SEEK_END)
+    data.seek(0)
+    members = 0
+    extended: set[str] = set()  # the headers that wait for their member
+    records: dict[bytes, bytes] = {}
+    while True:
+        block = data.read(tarfile.BLOCKSIZE)
+        if len(block) < tarfile.BLOCKSIZE:
+            raise odd("a cut-off archive")
+        if block.count(0) == len(block):  # the end of the archive
+            if extended:
+                raise odd("a header that describes nothing")
+            return
+        info = _header(odd, block)
+        slot = _EXTENDED.get(info.type)
+        if slot:
+            if slot in extended:
+                raise odd("a repeated extended header")
+            if info.size > _HEADER_MAX:
+                raise odd("an oversized extended header")
+            extended.add(slot)
+            body = data.read(_blocks(info.size))
+            if len(body) < _blocks(info.size):
+                raise odd("a cut-off archive")
+            if slot == "pax":
+                if any(body[info.size :]):
+                    raise odd("a damaged pax header")
+                records = _records(odd, body[: info.size])
+            continue
+        members += 1
+        if members > most + 1:  # the top is one of them
+            raise _over(sandbox, "the export has", "copy_out_max_entries", most)
+        skip = _blocks(_stored(odd, info, records))
+        if skip > end - data.tell():
+            raise odd("a cut-off archive")
+        data.seek(skip, os.SEEK_CUR)
+        extended, records = set(), {}
+
+
+@contextlib.contextmanager
+def _archive(
+    data: BinaryIO,
+) -> Iterator[tuple[tarfile.TarFile, Iterator[tarfile.TarInfo]]]:
+    """Open a scanned export; its members are read one at a time and not kept."""
+    data.seek(0)
+    with tarfile.open(fileobj=data, mode="r:") as archive:
+
+        def members() -> Iterator[tarfile.TarInfo]:
+            while (info := archive.next()) is not None:
+                cast(Any, archive).members.clear()  # not in the type stubs
+                yield info
+
+        yield archive, members()
 
 
 def _kind(info: tarfile.TarInfo) -> str:
@@ -526,7 +680,7 @@ def _put_file(
 
     The rename replaces the name: a link put there is not written through.
     """
-    draft = f".{name}.cabin1-{contract.new_id()}.tmp"
+    draft = f".cabin1-{contract.new_id()}.tmp"  # no longer than a name may be
     try:
         _write_file(archive, info, folder, draft, sandbox)
         os.replace(draft, name, src_dir_fd=folder, dst_dir_fd=folder)
@@ -535,17 +689,22 @@ def _put_file(
             os.unlink(draft, dir_fd=folder)
 
 
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def _put_folder(
-    archive: tarfile.TarFile, folder: int, name: str, sandbox: str
+    archive: tarfile.TarFile,
+    members: Iterator[tarfile.TarInfo],  # those below the top
+    folder: int,
+    name: str,
+    sandbox: str,
 ) -> list[str]:
     """Build the folder under a temporary name, then rename it."""
-    stage = f".{name}.cabin1-{contract.new_id()}.tmp"
+    stage = f".cabin1-{contract.new_id()}.tmp"
     files: list[str] = []
     links: list[tuple[tuple[str, ...], str]] = []
     os.mkdir(stage, dir_fd=folder)
     try:
         with paths.opened(folder, [stage]) as top:
-            for info in archive.getmembers()[1:]:
+            for info in members:
                 parts = PurePosixPath(info.name).parts
                 if info.isdir():
                     with paths.opened(top, parts, create=True):
@@ -603,16 +762,64 @@ def _export_file(
     return [source_name], path
 
 
-def _check_size(sandbox: str, archive: tarfile.TarFile, limit: int) -> None:
-    """Refuse files that would take more than ``limit`` bytes on the host.
+def _check_reach(sandbox: str, info: tarfile.TarInfo, limits: contract.Limits) -> None:
+    """Refuse a path that is too deep, or a path or link target too long."""
+    parts = PurePosixPath(info.name).parts
+    if len(parts) > limits.copy_out_max_depth:
+        name = "copy_out_max_depth"
+        raise _over(sandbox, "a path is deeper by", name, limits.copy_out_max_depth)
+    longest = limits.copy_out_max_path_bytes
+    for text in ("/".join(parts), info.linkname):
+        if len(text.encode("utf-8", "surrogateescape")) > longest:
+            name = "copy_out_max_path_bytes"
+            raise _over(sandbox, "a path or link target takes", name, longest)
 
-    A sparse file declares its full size, which is what gets written.
-    """
-    sizes = [info.size for info in archive.getmembers() if info.isreg()]
-    if any(size < 0 for size in sizes):
-        raise _unreadable(sandbox, "a file of negative size")
-    if sum(sizes) > limit:
-        raise _too_large(sandbox, "the unpacked files are together", limit)
+
+def _check_export_archive(
+    sandbox: str, source: PurePosixPath, data: BinaryIO, limits: contract.Limits
+) -> bool:
+    """Check the whole archive before anything is written; True for a file."""
+    most = limits.copy_out_max_entries
+    _scan(sandbox, data, most)
+    entries: list[paths.Entry] = []
+    total = 0
+    with _archive(data) as (_, members):
+        top = next(members, None)
+        if top is None or top.name != ".":
+            raise _unreadable(sandbox, "an unexpected archive")
+        if not (top.isreg() or top.isdir()):
+            _unsafe([paths.Problem(str(source), "the source is a link or special")])
+        total += top.size if top.isreg() else 0
+        for info in members:
+            if top.isreg():
+                raise _unreadable(sandbox, "an unexpected archive")
+            _check_reach(sandbox, info, limits)
+            entries.append(paths.Entry(info.name, _kind(info), info.linkname))
+            total += info.size if info.isreg() else 0
+    # A path creates its folders, also those that are not listed.
+    if paths.tree_size((entry.path for entry in entries), most) > most:
+        raise _over(sandbox, "the export has", "copy_out_max_entries", most)
+    found = paths.problems(entries)
+    if found:
+        _unsafe(found)
+    # A sparse file declares its full size, which is what gets written.
+    if total > limits.copy_out_max_bytes:
+        what = "the unpacked files are together"
+        raise _over(sandbox, what, "copy_out_max_bytes", limits.copy_out_max_bytes)
+    return top.isreg()
+
+
+def _not_stored(sandbox: str, target: _Target, error: OSError) -> contract.CabinError:
+    """The error for an export that the host could not store."""
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return contract.CabinError(
+            contract.Exit.PREREQUISITE,
+            f"Nothing was written: not enough disk space for {target.path}.",
+            next=contract.ASK_OWNER,
+        )
+    if error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return target.refuse(f"{target.path} cannot be used: {error.strerror}")
+    return _unreadable(sandbox, f"a file that the host cannot store ({error.strerror})")
 
 
 def _write_export(
@@ -620,26 +827,26 @@ def _write_export(
     source: PurePosixPath,
     data: BinaryIO,
     target: _Target,
-    limit: int,
+    limits: contract.Limits,
 ) -> tuple[list[str], Path]:
-    """Check the whole archive, then write it; return the files and the path."""
-    archive, top = _members(sandbox, data)
-    with archive:
-        if not (top.isreg() or top.isdir()):
-            _unsafe([paths.Problem(str(source), "the source is a link or special")])
-        rest = archive.getmembers()[1:]
-        if top.isreg() and rest:
-            raise _unreadable(sandbox, "an unexpected archive")
-        found = paths.problems(
-            paths.Entry(info.name, _kind(info), info.linkname) for info in rest
-        )
-        if found:
-            _unsafe(found)
-        _check_size(sandbox, archive, limit)
-        if top.isreg():
-            return _export_file(archive, top, target, source.name, sandbox)
-        _check_folder_target(target)
-        return _put_folder(archive, target.folder, target.name, sandbox), target.path
+    """Check the whole archive, then write it; return the files and the path.
+
+    A file gets its name only when complete, and a folder only as a whole, so
+    every error leaves the host as it was.
+    """
+    try:
+        is_file = _check_export_archive(sandbox, source, data, limits)
+        with _archive(data) as (archive, members):
+            top = next(members)
+            if is_file:
+                return _export_file(archive, top, target, source.name, sandbox)
+            _check_folder_target(target)
+            files = _put_folder(archive, members, target.folder, target.name, sandbox)
+            return files, target.path
+    except (tarfile.TarError, ValueError, EOFError, RecursionError) as error:
+        raise _unreadable(sandbox, "something that is not an archive") from error
+    except OSError as error:
+        raise _not_stored(sandbox, target, error) from error
 
 
 def _receive(
@@ -649,25 +856,29 @@ def _receive(
     place: Callable[[], contextlib.AbstractContextManager[_Target]],
 ) -> tuple[list[str], Path]:
     """Fetch from the sandbox, then open the destination and write it."""
-    limit = state.load_limits().copy_out_max_bytes
+    limits = state.load_limits()
+    limit = limits.copy_out_max_bytes
     before = ctx.changed
+    fetched = False
     try:
         with tempfile.TemporaryFile() as data:
             _step(ctx, "copy")
-            pack = ["python3", "-c", _PACK, str(source)]
+            pack = ["python3", "-I", "-c", _PACK, str(source)]
             capped = cast(BinaryIO, sbx.Capped(data, limit))
             missing = f"There is no {source}."
             try:
                 _run(ctx, sandbox, pack, stdout=capped, missing=missing)
             except sbx.TooMuch as error:
+                ctx.changed = before  # the sandbox was only read
                 what = "the transfer from the sandbox is"
-                raise _too_large(sandbox, what, limit) from error
-            data.seek(0)
+                raise _over(sandbox, what, "copy_out_max_bytes", limit) from error
+            fetched = True
             _step(ctx, "rename")
             with place() as target:
-                return _write_export(sandbox, source, data, target, limit)
-    except _TooLarge:
-        ctx.changed = before  # the sandbox was only read, the host not written
+                return _write_export(sandbox, source, data, target, limits)
+    except contract.CabinError:
+        if fetched:  # the sandbox was only read, the host not written
+            ctx.changed = before
         raise
 
 

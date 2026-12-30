@@ -293,6 +293,31 @@ class ReadTest(SbxCase):
         with self.within(15):
             self.assertFalse(self.client(**SHORT).responds(NAME))
 
+    def test_a_probe_runs_under_the_inner_limit(self) -> None:
+        """The command of a probe is wrapped in ``timeout`` as every other."""
+        self.fake.add_sandbox(NAME)
+        self.client().probe(NAME, ["true"])
+        # By its full path, so that a probe is not taken for a command.
+        inner = ["/usr/bin/timeout", "--kill-after=10s", "20", "true"]
+        self.assertEqual(self.argvs(), [["exec", "--no-input", NAME, *inner]])
+
+    def test_a_probe_that_its_inner_limit_ended(self) -> None:
+        """124 at the limit is no answer; long before it, it is the command's."""
+        self.fake.add_sandbox(NAME)
+        self.fake.on("exec", exit=124, apply=True)
+        done = self.client().probe(NAME, ["tool"])
+        self.assertEqual(done.exit_code if done else None, 124)
+        self.fake.on("exec", exit=124, delay=1.2, apply=True)
+        self.assertIsNone(self.client(probe_timeout_s=1).probe(NAME, ["tool"]))
+
+    def test_no_answer_names_the_daemon_restart(self) -> None:
+        """The owner is told what to do; cabin1 does not do it (section 11)."""
+        self.fake.on("ls", exit=1)
+        with self.fails(contract.Exit.TEMPORARY) as error:
+            self.client().ls()
+        self.assertIn("`sbx daemon restart`", error[0].message)
+        self.assertNotIn("daemon", [argv[0] for argv in self.argvs()])
+
     def test_a_probe_that_sbx_cannot_run(self) -> None:
         """A missing sandbox is not reported as not responding."""
         with self.fails(contract.Exit.TEMPORARY):
@@ -463,6 +488,17 @@ class SessionTest(SbxCase):
 
 class CreateTest(SbxCase):
     """``sbx create`` with the hardened flags."""
+
+    def test_an_image_that_cannot_be_pulled(self) -> None:
+        """Exit code 3 with the image and the cause, without a second try."""
+        self.fake.on("create", exit=1, stderr="ERROR: failed to pull image\n")
+        with self.fails(contract.Exit.PREREQUISITE) as error:
+            self.create(self.client())
+        self.assertIn(contract.image_pin().ref, error[0].message)
+        self.assertIn("pull", error[0].message)
+        self.assertEqual(error[0].next, contract.ASK_OWNER)
+        self.assertFalse(error[0].retryable)
+        self.assertEqual(len(self.argvs("create")), 1)
 
     def test_hardened_flags(self) -> None:
         """No workspace, limits, skills and MCP off, and the own deny rule."""

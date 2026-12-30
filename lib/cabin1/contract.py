@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum, IntEnum
 from pathlib import Path
-from typing import Any, NoReturn, TextIO, TypedDict
+from typing import Any, NoReturn, NotRequired, TextIO, TypedDict
 
 FORMAT = 1
 ASK_OWNER = "ask_owner"
@@ -521,6 +521,7 @@ class JobRecord(TypedDict):
     exit_code: int | None
     truncated: bool
     message: str | None
+    stopped: NotRequired[bool]  # its worker stops the sandbox for it
 
 
 class OperationRecord(TypedDict):
@@ -627,6 +628,9 @@ class Limits:
     output_bytes: int
     job_output_max_bytes: int
     copy_out_max_bytes: int
+    copy_out_max_entries: int
+    copy_out_max_depth: int
+    copy_out_max_path_bytes: int
     sbx_timeout_s: int
     sbx_kill_after_s: int
     sbx_attempts: int

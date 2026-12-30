@@ -2,7 +2,8 @@
 
 Beside a job record ``ID.json``, ``ID.lock`` is locked while its worker lives,
 so a ``running`` record without that lock is ``lost``, ``ID.cancel`` asks the
-worker to end the job, and ``ID.cut`` says that output passed its limit
+worker to end the job, ``ID.lost`` tells it that the sandbox does not answer and
+is about to be stopped, and ``ID.cut`` says that output passed its limit
 (``joboutput``). ``recovery`` looks at jobs and cancels them, and the worker
 calls ``recovery``, so this is below both.
 """
@@ -62,13 +63,22 @@ def jobs(project: str, warnings: list[str]) -> list[contract.JobRecord]:
 
 def cancel(project: str, warnings: list[str] | None = None) -> list[str]:
     """End the running work of a project for ``stop``; return the job IDs."""
+    return _end(project, warnings, ".cancel")
+
+
+def give_up(project: str, warnings: list[str] | None = None) -> list[str]:
+    """End as ``lost`` what runs in a sandbox that does not answer."""
+    return _end(project, warnings, ".lost")
+
+
+def _end(project: str, warnings: list[str] | None, mark: str) -> list[str]:
+    """Tell the workers with a side file and wait for them; return the job IDs."""
     notes: list[str] = [] if warnings is None else warnings
     limits = state.load_limits()
     running = contract.JobState.RUNNING.value
     asked = [r["id"] for r in jobs(project, notes) if r["state"] == running]
     files = {
-        item: side_file(contract.paths().job(project, item), ".cancel")
-        for item in asked
+        item: side_file(contract.paths().job(project, item), mark) for item in asked
     }
     for path in files.values():
         path.touch(mode=0o600)

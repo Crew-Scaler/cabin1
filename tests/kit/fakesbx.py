@@ -339,6 +339,11 @@ def _missing(name: str, sample: str, code: int) -> Answer:
     return code, "", _sample(sample).replace("trial-none", name)
 
 
+def _ports(box: dict[str, Any]) -> list[Any]:
+    """Return what sbx 0.57.0 shows: a stopped sandbox shows no published port."""
+    return [] if box["status"] == "stopped" else list(box["ports"])
+
+
 def _listed(name: str, box: dict[str, Any]) -> dict[str, Any]:
     entry = {
         "name": name,
@@ -352,8 +357,8 @@ def _listed(name: str, box: dict[str, Any]) -> dict[str, Any]:
         "created_at": box["created_at"],
         "effective_working_dir": "/home/agent/workspace",
     }
-    if box["ports"]:
-        entry["ports"] = box["ports"]
+    if _ports(box):
+        entry["ports"] = _ports(box)
     return entry
 
 
@@ -363,8 +368,8 @@ def _inspected(name: str, box: dict[str, Any]) -> dict[str, Any]:
     hidden = ("status", "ports", "env")
     seen.update({k: v for k, v in box.items() if k not in hidden})
     seen.update(name=name, state=box["status"], network=name)
-    if box["ports"]:
-        seen["ports"] = box["ports"]
+    if _ports(box):
+        seen["ports"] = _ports(box)
     return seen
 
 

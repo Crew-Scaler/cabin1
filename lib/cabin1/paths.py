@@ -2,8 +2,9 @@
 
 ``problems`` applies the rules of publishing (design 12, point 2) to the entries
 of a tree or archive; ``link_problems`` leaves out those about ``.git`` and names
-that differ only by case, for files that go into a sandbox. Archive limits are
-not checked here.
+that differ only by case, for files that go into a sandbox. Both refuse names
+that no host holds, and cost memory in proportion to the names. The limits of an
+archive are not checked here; ``tree_size`` counts for them.
 
 ``staged_parts``, ``staging``, ``opened`` and ``reading`` confine the host side
 of ``cp``. They work from open folders and follow no symbolic link, so a path
@@ -20,15 +21,19 @@ import stat
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from cabin1 import contract
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-# Links that are followed in one path before it counts as a loop.
+# Links that are followed in one path before it counts as a loop, and the names
+# of targets that are walked for one link; a target that a host takes has less.
 _FOLLOWED = 40
+_STEPS = 1024
+# The most bytes of one name on macOS and Linux.
+_NAME_BYTES = 255
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY
 
 
@@ -72,6 +77,18 @@ def _parts(path: str) -> list[str]:
     return [part for part in path.split("/") if part not in ("", ".")]
 
 
+def _unstorable(parts: list[str], target: str) -> str | None:
+    """Say why the host cannot hold the names of an entry."""
+    try:
+        longest = max((len(part.encode("utf-8")) for part in parts), default=0)
+        target.encode("utf-8")
+    except UnicodeEncodeError:
+        return "name that is not UTF-8"
+    if longest > _NAME_BYTES:
+        return f"name longer than {_NAME_BYTES} bytes"
+    return "not a name" if "\0" in target else None
+
+
 def _bad_name(entry: Entry, publishing: bool) -> str | None:
     """Say what is wrong with an entry taken by itself."""
     parts = _parts(entry.path)
@@ -84,70 +101,109 @@ def _bad_name(entry: Entry, publishing: bool) -> str | None:
     if publishing and any(_folded(part) == ".git" for part in parts):
         return ".git path"
     kinds = {"file": None, "dir": None, "symlink": None, "hardlink": "hardlink"}
-    return kinds.get(entry.kind, "not a file, folder or symbolic link")
+    wrong_kind = kinds.get(entry.kind, "not a file, folder or symbolic link")
+    return wrong_kind or _unstorable(parts, entry.target)
+
+
+# The two trees below have one node for each name of a path. A list or tuple for
+# each prefix would cost memory with the square of the depth.
+
+
+@dataclass(slots=True)
+class _Seen:
+    """A name that an earlier entry has."""
+
+    spelled: str
+    kind: str
+    below: dict[str, _Seen] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _Link:
+    """A name on the way to a link, or a link."""
+
+    target: str | None = None  # of a link
+    below: dict[str, _Link] = field(default_factory=dict)
 
 
 def _clash(
-    entry: Entry,
-    seen: dict[tuple[str, ...], tuple[list[str], str]],
-    key: Callable[[str], str],
+    entry: Entry, top: dict[str, _Seen], key: Callable[[str], str]
 ) -> str | None:
     """Add an entry and its folders; say if it collides with an earlier one."""
     parts = _parts(entry.path)
-    for count in range(1, len(parts) + 1):
-        spelled = parts[:count]
-        kind = entry.kind if count == len(parts) else "dir"
-        earlier = seen.setdefault(tuple(map(key, spelled)), (spelled, kind))
-        if earlier == (spelled, kind):
-            # The entry itself, listed before as a file or link, is a duplicate.
-            if count < len(parts) or kind == "dir" or earlier[0] is spelled:
-                continue
-            return "listed twice"
-        if earlier[0] != spelled:
+    below = top
+    for count, part in enumerate(parts, 1):
+        last = count == len(parts)
+        kind = entry.kind if last else "dir"
+        name = key(part)
+        earlier = below.get(name)
+        if earlier is None:
+            earlier = below[name] = _Seen(part, kind)
+        elif earlier.spelled != part:
             return "differs only by case or Unicode normalization"
-        return "below a link or file" if count < len(parts) else "listed twice"
+        elif earlier.kind != kind:
+            return "listed twice" if last else "below a link or file"
+        elif last and kind != "dir":
+            return "listed twice"
+        below = earlier.below
     return None
 
 
+def _links(entries: Iterable[Entry], key: Callable[[str], str]) -> _Link:
+    """Return the tree of the links, to follow targets in."""
+    top = _Link()
+    for entry in entries:
+        if entry.kind == "symlink":
+            node = top
+            for part in _parts(entry.path):
+                name = key(part)
+                node.below.setdefault(name, _Link())
+                node = node.below[name]
+            node.target = entry.target
+    return top
+
+
+def _child(node: _Link | None, name: str) -> _Link | None:
+    return None if node is None else node.below.get(name)
+
+
 def _stays_inside(
-    where: list[str],
-    target: str,
-    links: dict[tuple[str, ...], str],
-    key: Callable[[str], str],
+    where: list[str], target: str, links: _Link, key: Callable[[str], str]
 ) -> bool:
     """Follow a target from a folder; False if it leaves the tree or loops."""
+    here: list[_Link | None] = [links]  # None: no link is at or below the name
+    for part in where:
+        here.append(_child(here[-1], part))
     todo = deque(target.split("/"))
-    here = list(where)
-    followed = 0
+    followed = steps = 0
     while todo:
         part = todo.popleft()
+        steps += 1
+        if steps > _STEPS:
+            return False
         if part in ("", "."):
             continue
         if part == "..":
-            if not here:
+            if len(here) == 1:
                 return False
             here.pop()
             continue
-        here.append(key(part))
-        onward = links.get(tuple(here))
-        if onward is not None:
-            followed += 1
-            if followed > _FOLLOWED or onward.startswith("/"):
-                return False
-            here.pop()
-            todo.extendleft(reversed(onward.split("/")))
+        node = _child(here[-1], key(part))
+        if node is None or node.target is None:
+            here.append(node)
+            continue
+        followed += 1
+        if followed > _FOLLOWED or node.target.startswith("/"):
+            return False
+        todo.extendleft(reversed(node.target.split("/")))
     return True
 
 
 def _problems(entries: Iterable[Entry], publishing: bool) -> list[Problem]:
     key: Callable[[str], str] = _folded if publishing else str
     listed = list(entries)
-    links = {
-        tuple(map(key, _parts(entry.path))): entry.target
-        for entry in listed
-        if entry.kind == "symlink"
-    }
-    seen: dict[tuple[str, ...], tuple[list[str], str]] = {}
+    links = _links(listed, key)
+    seen: dict[str, _Seen] = {}
     found = []
     for entry in listed:
         reason = _bad_name(entry, publishing) or _clash(entry, seen, key)
@@ -161,6 +217,25 @@ def _problems(entries: Iterable[Entry], publishing: bool) -> list[Problem]:
         if reason:
             found.append(Problem(entry.path, reason))
     return found
+
+
+def tree_size(names: Iterable[str], most: int) -> int:
+    """Count the files, folders and links that names would create.
+
+    Counting stops at one more than ``most``.
+    """
+    top: dict[str, Any] = {}
+    count = 0
+    for name in names:
+        below = top
+        for part in _parts(name):
+            if part not in below:
+                below[part] = {}
+                count += 1
+                if count > most:
+                    return count
+            below = below[part]
+    return count
 
 
 def problems(entries: Iterable[Entry]) -> list[Problem]:

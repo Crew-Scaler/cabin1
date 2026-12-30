@@ -37,6 +37,17 @@ _SIGNED_OUT = re.compile(
     r"|\bsign-?in (?:is )?(?:required|expired)\b|\bauthentication required\b",
     re.IGNORECASE,
 )
+# A pull that failed. No sample of sbx shows one, so these words are a guess.
+_NO_IMAGE = re.compile(
+    r"\b(?:failed|unable) to pull\b|\bcould not pull\b|\berror pulling\b"
+    r"|\bpull access denied\b|\bmanifest unknown\b",
+    re.IGNORECASE,
+)
+# A probe is limited by ``timeout`` under its full path: the path tells it from a
+# command of the user, which is wrapped in a plain ``timeout``.
+_PROBE_TIMEOUT = "/usr/bin/timeout"
+# How much longer than the limit inside the host waits for a probe.
+_PROBE_SPARE_S = 5
 # The last line that sbx prints when it loses its daemon.
 _LOST = re.compile(
     r"error: (?:.*(?:context canceled|http://socket|sandboxd|sbx daemon"
@@ -160,7 +171,7 @@ def _refuse_signed_out(outcome: sbxrun.Outcome) -> None:
         )
 
 
-def _lost(code: int, errors: bytes) -> bool:
+def lost(code: int, errors: bytes) -> bool:
     """Tell whether an exec ended because sbx failed, not the command."""
     if code < 0:
         return True
@@ -330,7 +341,8 @@ class Sbx:
     ) -> contract.CabinError:
         return contract.CabinError(
             contract.Exit.TEMPORARY,
-            f"sbx {what} failed or did not answer in time.",
+            f"sbx {what} failed or did not answer in time; if this goes on, the "
+            "owner can run `sbx daemon restart`, which cabin1 never does.",
             next=_STATUS,
             retryable=True,
             retry_after_s=self.limits.sbx_retry_wait_s,
@@ -420,17 +432,22 @@ class Sbx:
         """Run a command without effects; None if it did not finish in time.
 
         It starts a stopped sandbox. If sbx could not run the command, this
-        raises 3 or 10, never 11.
+        raises 3 or 10, never 11. After None the command may still run inside,
+        so the caller has the sandbox stopped (design 11).
         """
+        limit = self.limits.probe_timeout_s
+        inner = contract.inside(argv, limit, self.limits.inner_kill_after_s)
+        inner[0] = _PROBE_TIMEOUT
+        deadline = contract.Deadline.after(limit)
         outcome = self._call(
-            _exec_words(name, argv, False),
-            timeout_s=self.limits.probe_timeout_s,
+            _exec_words(name, inner, False),
+            timeout_s=limit + _PROBE_SPARE_S,
             keep=self.limits.output_bytes,
         )
-        if outcome.timed_out:
+        if outcome.timed_out or (outcome.code in (124, 137) and deadline.expired()):
             return None
         errors = _without_started(outcome.stderr, name)
-        if outcome.code == 125 or _lost(outcome.code, errors):
+        if outcome.code == 125 or lost(outcome.code, errors):
             _refuse_signed_out(outcome)
             raise self._temporary("exec")
         return Completed(
@@ -539,7 +556,7 @@ class Sbx:
         if done.exit_code == 125:
             _refuse_signed_out(outcome)
             raise self._temporary("exec")
-        if _lost(done.exit_code, done.stderr):
+        if lost(done.exit_code, done.stderr):
             project = contract.project_of(name)
             look = _STATUS
             if project and name == contract.sandbox_name(project):
@@ -628,6 +645,13 @@ class Sbx:
             )
             if outcome.ok:
                 return
+            if not outcome.timed_out and _NO_IMAGE.search(outcome.errors):
+                raise contract.CabinError(
+                    contract.Exit.PREREQUISITE,
+                    f"sbx could not pull the image {image}; the owner checks the "
+                    "registry access and `sbx login`.",
+                    next=contract.ASK_OWNER,
+                )
             _refuse_signed_out(outcome)
             duplicate = "already exists" in outcome.errors and not outcome.timed_out
             if duplicate and attempt == 1:

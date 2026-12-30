@@ -139,12 +139,28 @@ def _sbx(report: _Report, client: sbx.Sbx, policy: Mapping[str, Any]) -> bool:
     return True
 
 
+def _look(
+    ctx: contract.Context, report: _Report, name: str, install: bool = False
+) -> list[contract.Finding]:
+    """Check one sandbox; one that cannot be asked is listed as unchecked."""
+    return defaults.sandbox_findings(
+        ctx,
+        name,
+        install=install,
+        unanswered=lambda reason: report.skip(
+            "ssh-agent-socket", f"Sandbox {name} could not be asked: {reason}"
+        ),
+    )
+
+
 def _project(ctx: contract.Context, report: _Report, project: str) -> None:
     """Check one recorded project; its problems block only that project."""
     try:
         # The checks of a work command for this project, without the global ones.
         record = state.load_project(project, ctx.warnings)
-        report.findings += defaults.project_findings(ctx, record)
+        report.findings += defaults.project_findings(
+            ctx, record, look=lambda name: _look(ctx, report, name)
+        )
     except contract.CabinError as error:
         if error.code is contract.Exit.TEMPORARY:
             raise
@@ -173,9 +189,7 @@ def _sandboxes(
                 f"Sandbox {name} is not one of cabin1; global settings apply to it.",
             )
         elif name != contract.sandbox_name(owner) and name not in leftovers:
-            found = defaults.sandbox_findings(
-                ctx, name, install=sbx.is_install_name(name)
-            )
+            found = _look(ctx, report, name, sbx.is_install_name(name))
             # A helper sandbox may be deleted while it is being checked.
             report.findings += [f for f in found if f.check != "sandbox-missing"]
 
@@ -224,9 +238,14 @@ def _image_tools(
         report.skip("image-tools", "No project sandbox runs, and doctor starts none.")
         return
     for tool, expected in wanted.items():
-        done = client.probe(name, [tool, "--version"])
+        try:
+            done = client.probe(name, [tool, "--version"])
+        except contract.CabinError as error:
+            report.skip("image-tools", f"Sandbox {name}: {error.message}")
+            return
         if done is None:
             report.skip("image-tools", f"Sandbox {name} did not answer.")
+            defaults.expired_probe(name)
             return
         line = done.stdout.decode("utf-8", "replace").split("\n", 1)[0]
         problem = _tool_problem(tool, expected, done.exit_code, line)

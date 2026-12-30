@@ -4,6 +4,10 @@
 of one project; ``repair`` does the same on request and says what only the owner
 can fix. Other modules add repairs by declaring ``REPAIRS``.
 
+``start_checked`` is what ``exec``, ``cp`` and ``run`` do before anything runs in
+the project sandbox: a stopped one is started and checked again, and one that
+does not answer is stopped and started again.
+
 A project sandbox is repaired only if its ID is the recorded one. An install
 sandbox is removed only if cabin1 recorded its name and no running operation
 names it; the name is kept until the sandbox is gone. One in no record is only
@@ -234,7 +238,7 @@ def _lost_jobs(
             ctx.changing()
             state.write_record(path, job)
             ctx.did_change()
-            for suffix in (".lock", ".cancel", ".cut"):
+            for suffix in (".lock", ".cancel", ".cut", ".lost"):
                 path.with_suffix(suffix).unlink(missing_ok=True)
             done.append(
                 f"Job {job['id']} of project {project} is lost: its worker ended."
@@ -525,6 +529,79 @@ def prepare(ctx: contract.Context, project: str, wait_s: float) -> list[str]:
     return done
 
 
+# --- A sandbox before work runs in it ----------------------------------------
+
+
+def is_running(project: str) -> bool:
+    """Tell whether the sandbox of a project runs, so that its ports are listed."""
+    entry = operations.sandbox_entry(_client(), contract.sandbox_name(project))
+    return entry is not None and entry.status == "running"
+
+
+def _restart(ctx: contract.Context, client: sbx.Sbx, project: str) -> None:
+    """Stop a sandbox that does not answer and start it again (design 11).
+
+    The jobs that run in it are told first, so that they end as ``lost``.
+    """
+    name = contract.sandbox_name(project)
+    reason = "The sandbox did not answer."
+    try:
+        if jobrecords.give_up(project, ctx.warnings):
+            ctx.did_change()
+    except contract.CabinError as error:
+        ctx.warn(error.message)  # the sandbox is stopped all the same
+    if not _stop_or_pend(ctx, project, reason):
+        raise contract.stuck(name)
+    ctx.warn(f"Sandbox {name} did not answer; it was stopped and started again.")
+    if not client.responds(name):
+        pending.record_pending_stop(project, reason)
+        raise contract.CabinError(
+            contract.Exit.TEMPORARY,
+            f"Sandbox {name} does not answer, also after it was stopped and started "
+            "again; the owner can run `sbx daemon restart`.",
+            next="cabin1 status --json",
+            retryable=True,
+        )
+
+
+def start_checked(ctx: contract.Context, project: str, was_running: bool) -> None:
+    """Have the sandbox answering and checked before anything runs in it.
+
+    A stopped sandbox does not list its published ports, so one that did not run
+    while it was checked is checked again once it does (design 6), and stopped if
+    that fails. One that does not answer is stopped once and started again (design
+    11). ``was_running`` is what ``is_running`` said before the checks.
+    """
+    name = contract.sandbox_name(project)
+    client = _client()
+    entry = operations.sandbox_entry(client, name)
+    if entry is None:
+        return  # the checks before say what is wrong with that
+    checked = was_running and entry.status == "running"
+    if not client.responds(name):
+        _restart(ctx, client, project)
+    elif checked:
+        return
+    changed = ctx.changed
+    try:
+        defaults.require_ready(ctx, project)
+    except contract.CabinError as error:
+        if error.code is contract.Exit.REFUSED:
+            if not _stop_or_pend(ctx, project, error.message):
+                raise contract.stuck(name) from error
+            ctx.changed = changed  # it is stopped again, as it was
+        raise
+    finally:
+        ctx.warnings[:] = dict.fromkeys(ctx.warnings)  # checked twice, said once
+    if not is_running(project):  # its ports were not listed: nothing was checked
+        raise contract.CabinError(
+            contract.Exit.TEMPORARY,
+            f"Sandbox {name} was stopped while it was checked.",
+            next="cabin1 status --json",
+            retryable=True,
+        )
+
+
 # --- cabin1 stop -------------------------------------------------------------
 
 
@@ -571,6 +648,9 @@ def _stop_command(ctx: contract.Context) -> dict[str, Any]:
     cancelled = _cancel(ctx, project)
     detail = {"cancelled": cancelled}
     ctx.step("stop")
+    if operations.replaced_sandbox(ctx, name):
+        _audit(ctx, project, contract.Exit.REFUSED, detail)
+        raise _refused(f"Sandbox {name} is not the one cabin1 created; it is left.")
     if not stop_sandbox(ctx, name):
         pending.record_pending_stop(project, "`cabin1 stop` could not stop it.")
         _audit(ctx, project, contract.Exit.REFUSED, detail)

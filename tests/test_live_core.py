@@ -409,6 +409,9 @@ class Commands(unittest.TestCase):
         with Lab(self, "t-46") as lab:
             lab.create("t-46")
             job = lab.start_job("t-46", "sleep 90; echo job-done")
+            # A session of the test keeps the sandbox up, so that only a stop by
+            # cabin1 can end it: sbx would otherwise stop it by itself.
+            lab.host.hold(contract.sandbox_name("t-46"), 600)
             left = "setsid sleep 500 >/dev/null 2>&1 & sleep 501"
             timed_out = lab.execute("t-46", "sh", "-c", left, limit=2, expect=7)
             self.assertIs(timed_out.data["cleanup_pending"], True)
@@ -429,6 +432,8 @@ class Commands(unittest.TestCase):
         with Lab(self, "t-69") as lab:
             lab.create("t-69")
             job = lab.start_job("t-69", "sleep 120; echo job-done")
+            # Held to the end, so that only a stop by cabin1 can stop the sandbox.
+            lab.host.hold(contract.sandbox_name("t-69"), 600)
             script = (
                 "setsid sleep 500 >/dev/null 2>&1 & echo up > t69-started; sleep 70"
             )

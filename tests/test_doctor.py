@@ -410,6 +410,40 @@ class ImageToolsTest(DoctorCase):
         self.assertEqual(self.fake.sandboxes()[NAME]["status"], "stopped")
 
 
+class UnansweringSandboxTest(DoctorCase):
+    """One sandbox that cannot run a command does not end ``doctor``."""
+
+    def unchecked(self, **fault: Any) -> set[str]:
+        """Run ``doctor`` beside a fault of ``sbx exec``; return what is open."""
+        self.add_project()
+        self.fake.on("exec", **fault)
+        data = self.doctor()
+        self.assertIn("image", data)
+        self.assertIn("disk", data)
+        return {u["check"] for u in data["unchecked"]}
+
+    def test_sbx_cannot_run_the_probe(self) -> None:
+        """Status 125 from the sandbox."""
+        found = self.unchecked(exit=125)
+        self.assertLessEqual({"ssh-agent-socket", "image-tools"}, found)
+
+    def test_the_sandbox_claims_that_sbx_failed(self) -> None:
+        """The text of a lost daemon, printed by what is inside."""
+        found = self.unchecked(exit=1, stderr="error: sbx daemon\n")
+        self.assertIn("ssh-agent-socket", found)
+
+    def test_the_sandbox_claims_that_sbx_is_signed_out(self) -> None:
+        """A lying sandbox does not turn ``doctor`` into a sign-in failure."""
+        found = self.unchecked(exit=125, stderr="error: not signed in\n")
+        self.assertIn("ssh-agent-socket", found)
+
+    def test_a_tool_that_cannot_be_asked(self) -> None:
+        """Only the image tools stay unchecked."""
+        found = self.unchecked(contains="--version", exit=125)
+        self.assertIn("image-tools", found)
+        self.assertNotIn("ssh-agent-socket", found)
+
+
 class ReleaseTest(DoctorCase):
     """Design section 15: doctor reports changed files of the release."""
 

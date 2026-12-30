@@ -1,8 +1,9 @@
 """Checks of the hardened defaults (unit C3, design section 6).
 
 Other modules add checks by declaring ``CHECKS``. A check blocks unless it is
-listed as repaired or warning. Nothing here changes anything; the only command
-run in a sandbox reads one environment variable, and only in a running one.
+listed as repaired or warning. No setting is changed here; the only command run
+in a sandbox reads one environment variable, and only in a running one. If that
+does not finish in time, a stop of a project sandbox is left pending.
 
 The names in ``Finding.check``, by effect:
 
@@ -24,7 +25,7 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from cabin1 import contract, operations, sbx, state
+from cabin1 import contract, operations, pending, sbx, state
 
 # The only hosts an install sandbox may reach (design section 8).
 REGISTRY_HOSTS = (
@@ -240,10 +241,9 @@ def _fixed_at_creation(
 ) -> list[contract.Finding]:
     """Check resource limits and image."""
     project = contract.project_of(name)
-    record = None
-    if project and name == contract.sandbox_name(project):
-        record = state.load_project(project, ctx.warnings)
-    if record:
+    record = state.load_project(project, ctx.warnings) if project else None
+    # A helper has the image of its project and the limits of the moment.
+    if record and name == record["sandbox"]:
         cpus, memory_gib = record["cpus"], record["memory_gib"]
     else:
         limits = state.load_limits()
@@ -266,13 +266,33 @@ def _fixed_at_creation(
     return found
 
 
+def expired_probe(name: str) -> None:
+    """Leave a stop pending for a probe that did not finish: it may still run."""
+    project = contract.project_of(name)
+    if project and name == contract.sandbox_name(project):
+        pending.record_pending_stop(project, "A probe did not finish.")
+
+
 def _socket(
-    ctx: contract.Context, client: sbx.Sbx, name: str
+    ctx: contract.Context,
+    client: sbx.Sbx,
+    name: str,
+    unanswered: Callable[[str], None] | None,
 ) -> list[contract.Finding]:
     """Look for a forwarded SSH agent inside a running sandbox."""
-    done = client.probe(name, ["printenv", "SSH_AUTH_SOCK"])
+    try:
+        done = client.probe(name, ["printenv", "SSH_AUTH_SOCK"])
+    except contract.CabinError as error:
+        if unanswered is None:
+            raise
+        unanswered(error.message)
+        return []
     if done is None:
-        ctx.warn(f"Sandbox {name} did not answer; SSH_AUTH_SOCK was not checked.")
+        message = f"Sandbox {name} did not answer; SSH_AUTH_SOCK was not checked."
+        ctx.warn(message)
+        expired_probe(name)
+        if unanswered:
+            unanswered(message)
         return []
     if done.exit_code or not done.stdout.strip():
         return []
@@ -288,12 +308,19 @@ def _missing(name: str) -> contract.Finding:
 
 
 def sandbox_findings(
-    ctx: contract.Context, name: str, *, install: bool = False, inside: bool = True
+    ctx: contract.Context,
+    name: str,
+    *,
+    install: bool = False,
+    inside: bool = True,
+    unanswered: Callable[[str], None] | None = None,
 ) -> list[contract.Finding]:
     """Check one sandbox: rules, mounts, ports, MCP, resources, image.
 
     Without ``inside`` nothing is run in the sandbox, so its SSH agent socket is
     not looked for: ``sbx exec`` can start a sandbox that is just stopping.
+    ``unanswered`` is told why the socket was not looked at; without it, a probe
+    that sbx cannot run raises.
     """
     client = _client()
     seen = client.inspect(name)
@@ -303,7 +330,7 @@ def sandbox_findings(
     found += _rule_findings(client, name, install)
     found += _fixed_at_creation(ctx, name, seen)
     if inside and seen.get("state") == "running":
-        found += _socket(ctx, client, name)
+        found += _socket(ctx, client, name, unanswered)
     return found
 
 

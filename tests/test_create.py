@@ -536,7 +536,21 @@ class CreateSandboxTest(HostCase):
         self.assertEqual(code, contract.Exit.PREREQUISITE)
 
     def test_helper_for_an_earlier_image(self) -> None:
-        """A helper must have the project's image, and only the pin may be used."""
+        """A helper has the project's recorded image, as long as it is listed."""
+        with self.alone():
+            create.ensure_project(self.ctx, PROJECT)
+        self.edit_record(image_digest=OTHER_DIGEST)
+        release = self.made.root / "release"
+        common.release_data(release, earlier=(OTHER_DIGEST,))
+        with mock.patch.object(contract, "share_dir", lambda: release):
+            pin = contract.image_pin()
+            self.make(INSTALL, contract.SandboxKind.INSTALL)
+        argv = self.calls("create")[-1]
+        self.assertEqual(argv[argv.index("-t") + 1], f"{pin.reference}@{OTHER_DIGEST}")
+        self.assertEqual(self.box(INSTALL)["image_digest"], OTHER_DIGEST)
+
+    def test_helper_for_a_withdrawn_image(self) -> None:
+        """An image that images.lock does not list is refused."""
         with self.alone():
             create.ensure_project(self.ctx, PROJECT)
         self.edit_record(image_digest=OTHER_DIGEST)

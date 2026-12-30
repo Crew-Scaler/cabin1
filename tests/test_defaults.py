@@ -336,6 +336,27 @@ class SandboxTest(DefaultsCase):
         self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
         self.assertIn("SSH_AUTH_SOCK", self.ctx.warnings[0])
 
+    def test_an_expired_probe_leaves_a_pending_stop(self) -> None:
+        """What did not end may still run (design section 11)."""
+        self.project()
+        self.fake.on("exec", hang=True)
+        defaults.sandbox_findings(self.ctx, NAME)
+        self.assertTrue(contract.paths().pending_stop("t-1").is_file())
+
+    def test_a_helper_has_the_image_of_its_project(self) -> None:
+        """Also an earlier one, as long as images.lock lists it (section 7)."""
+        old = "sha256:" + "1" * 64
+        release = self.made.root / "release"
+        common.release_data(release, earlier=(old,))
+        self.project()
+        self.records["t-1"]["image_digest"] = old
+        self.fake.add_sandbox(INSTALL, image_digest=old)
+        with mock.patch.object(contract, "share_dir", lambda: release):
+            found = defaults.sandbox_findings(self.ctx, INSTALL, install=True)
+            self.assertEqual(found, [])
+        found = defaults.sandbox_findings(self.ctx, INSTALL, install=True)
+        self.assertEqual(self.effects(found), [("image", BLOCKED)])
+
     def test_missing_sandbox(self) -> None:
         """A sandbox that is gone is a blocked finding."""
         found = defaults.sandbox_findings(self.ctx, NAME)

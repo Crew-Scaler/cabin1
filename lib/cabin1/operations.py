@@ -204,6 +204,26 @@ def sandbox_entry(client: sbx.Sbx, name: str) -> sbx.SandboxInfo | None:
     return next((entry for entry in client.ls() if entry.name == name), None)
 
 
+def _differs(ctx: contract.Context, name: str, entry: sbx.SandboxInfo) -> bool:
+    """Tell whether a project sandbox is another one than cabin1 recorded."""
+    project = contract.project_of(name)
+    if project is None or name != contract.sandbox_name(project):
+        return False
+    try:
+        record = state.load_project(project, ctx.warnings)
+    except contract.CabinError:
+        return False  # it says nothing; ``_mark_stuck`` reports a damaged one
+    if record is None or record["sandbox_id"] is None:
+        return False
+    return entry.id != record["sandbox_id"]
+
+
+def replaced_sandbox(ctx: contract.Context, name: str) -> bool:
+    """Tell whether the sandbox of that name is not the recorded one."""
+    entry = sandbox_entry(sbx.Sbx(_limits(ctx)), name)
+    return entry is not None and _differs(ctx, name, entry)
+
+
 def _mark_stuck(ctx: contract.Context, name: str, stuck: bool) -> None:
     """Note in the project record whether its sandbox cannot be stopped."""
     project = contract.project_of(name)
@@ -264,12 +284,17 @@ def _keep_names(ctx: contract.Context, name: str) -> None:
 def stop_sandbox(ctx: contract.Context, name: str) -> bool:
     """Stop a sandbox and record a stuck one. False if it is stuck.
 
-    True also for a sandbox that does not exist. A settle stops the sandbox of a
-    project before it recovers, so the recorded helper names are kept here.
+    True also for a sandbox that does not exist, and for a project sandbox that
+    is not the recorded one: it is left as it is (design 9). A settle stops the
+    sandbox of a project before it recovers, so the recorded helper names are kept
+    here.
     """
     _keep_names(ctx, name)
     client = sbx.Sbx(_limits(ctx))
     entry = sandbox_entry(client, name)
+    if entry is not None and _differs(ctx, name, entry):
+        ctx.warn(f"Sandbox {name} is not the one cabin1 created; it is not stopped.")
+        return True
     if entry is not None:
         running = entry.status != "stopped"
         if running:

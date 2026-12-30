@@ -129,8 +129,8 @@ class HostEvents(unittest.TestCase):
                 during = lab.execute("t-50", "true", expect=None)
                 self.assertIn(during.code, (0, 10), during.stdout)
                 record = lab.ended("t-50", job, 150)
-                # It was cut off: not succeeded, timed out or cancelled.
-                self.assertIn(record["state"], ("lost", "failed"), record)
+                # It was cut off, not a command that failed (design 11 and 19).
+                self.assertEqual(record["state"], "lost", record)
                 self.assertEqual(lab.job("t-50", job)["state"], record["state"])
             finally:
                 signal.alarm(0)

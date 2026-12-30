@@ -53,6 +53,8 @@ CAFFEINATE = "/usr/bin/caffeinate"
 # looks of the worker, means that the host slept.
 _SLEEP_TOLERANCE_S = 5.0
 _REPORT = "cabin1-worker "
+# How much of the end of each output is read to say why a job failed.
+_TAIL_BYTES = 65536
 _BOOT = (
     "import sys\n"
     "sys.path.insert(0, sys.argv.pop(1))\n"
@@ -474,6 +476,7 @@ class _Worker:
     def _work(self, task: Task | None, wait_s: float) -> None:
         """Under the project lock: check, then run the job."""
         ctx = self.ctx
+        was_running = False
         project = state.load_project(self.project, ctx.warnings)
         if project is None:
             raise contract.CabinError(
@@ -483,6 +486,7 @@ class _Worker:
             )
         self.sandbox = project["sandbox"]
         if ctx.command.uses_sandbox:
+            was_running = recovery.is_running(self.project)
             defaults.require_ready(ctx, self.project)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # A task reserves its own places, if it needs any.
@@ -497,6 +501,7 @@ class _Worker:
             if not held:
                 raise RuntimeError(f"job {self.request['id']} has a worker already")
             if task is None:
+                recovery.start_checked(ctx, self.project, was_running)
                 self._run_command(project["sandbox_id"])
             else:
                 self._run_task(task, project["sandbox_id"])
@@ -617,10 +622,9 @@ class _Worker:
                     "The host slept while the job ran.",
                     stop=True,
                 )
-            if jobrecords.side_file(self.path, ".cancel").exists():
-                return _End(
-                    contract.JobState.CANCELLED, "The job was cancelled.", stop=True
-                )
+            asked = self._asked()
+            if asked:
+                return asked
             if code is not None:
                 return self._finished(work, code, deadline)
             if deadline.expired():
@@ -638,14 +642,27 @@ class _Worker:
                     return end
                 check = contract.Deadline.after(self.limits.check_interval_s)
 
+    def _asked(self) -> _End | None:
+        """End a job that another command asks to end, by a side file."""
+        if jobrecords.side_file(self.path, ".cancel").exists():
+            return _End(
+                contract.JobState.CANCELLED, "The job was cancelled.", stop=True
+            )
+        if jobrecords.side_file(self.path, ".lost").exists():
+            # The one who saw it stops the sandbox; this holds if that fails.
+            reason = "The sandbox did not answer."
+            execute.record_pending_stop(self.project, reason)
+            return _End(contract.JobState.LOST, reason)
+        return None
+
     def _finished(
         self, work: sbx.Session, code: int, deadline: contract.Deadline
     ) -> _End:
         """Say what the exit code of work that ended by itself means."""
         if code == 0:
             return _End(contract.JobState.SUCCEEDED, exit_code=code)
+        message: str | None = None
         if isinstance(work, _TaskWork):
-            message = None
             if work.error:
                 message = _as_error(work.error, self.project).message
             return _End(contract.JobState.FAILED, message, code)
@@ -653,21 +670,50 @@ class _Worker:
             return _End(
                 contract.JobState.LOST, "sbx exec ended without a status.", stop=True
             )
+        if self.output:
+            self.output.close()  # the session has ended, so the files are complete
         # 124 and 137 are what the inner limit gives.
         if deadline.expired() and code in (124, 137):
             return _End(
                 contract.JobState.TIMED_OUT, "The job reached its deadline.", stop=True
             )
-        try:
-            self.client.ls()
-        except contract.CabinError as error:
-            return _End(
-                contract.JobState.LOST,
-                f"sbx failed while the job ran: {error.message}",
-                stop=True,
-            )
-        message = "sbx could not run the command." if code == 125 else None
+        lost = self._cut_off(code)
+        if lost:
+            return _End(contract.JobState.LOST, lost, stop=True)
+        if code == 125:
+            message = "sbx could not run the command."
+        else:
+            said = self._tail("stdout") + self._tail("stderr")
+            message = execute.disk_full(self.client, self.sandbox, said)
         return _End(contract.JobState.FAILED, message, code)
+
+    def _tail(self, stream: str) -> bytes:
+        """Return the end of one output file."""
+        try:
+            with open(self._output(stream), "rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                handle.seek(max(0, size - _TAIL_BYTES))
+                return handle.read(_TAIL_BYTES)
+        except FileNotFoundError:
+            return b""
+
+    def _cut_off(self, code: int) -> str | None:
+        """Say why a failed command was cut off, if it was (design 11).
+
+        sbx starts its daemon when a command needs it, so that it answers now
+        does not mean that it did not fail: what ``exec`` looks for counts too. A
+        sandbox stays up for a while after its last session, so one that does not
+        run right after a command was stopped.
+        """
+        if sbx.lost(code, self._tail("stderr")):
+            return "sbx failed while the job ran."
+        try:
+            entry = operations.sandbox_entry(self.client, self.sandbox)
+        except contract.CabinError as error:
+            return f"sbx failed while the job ran: {error.message}"
+        if entry is None or entry.status != "running":
+            return "The sandbox was stopped or lost while the job ran."
+        return None
 
     def _passed(self, stream: str) -> str:
         """Say which stream was too long for the host."""
@@ -725,8 +771,19 @@ class _Worker:
     def _close(
         self, work: sbx.Session, end: _End, given: Mapping[str, Any] | None
     ) -> None:
-        """Stop what has to be stopped, then record the end."""
+        """Stop what has to be stopped, then record the end.
+
+        The record says that the sandbox is being stopped before it is, for what
+        runs beside the job.
+        """
         if end.stop:
+            self.record["stopped"] = True
+            data = self.record["data"] if given is None else dict(given)
+            # A full disk must not keep the sandbox from being stopped.
+            try:
+                state.write_record(self.path, {**self.record, "data": data})
+            except (contract.CabinError, OSError) as error:
+                self.ctx.warn(f"The stop of the job was not recorded: {error}")
             problem = self._stop_sandbox(end.message or "A job was ended.")
             if problem:
                 end = _End(

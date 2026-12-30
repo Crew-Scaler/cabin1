@@ -222,6 +222,18 @@ class FakeSbx:
         status = "stopped" if control["stopped"] else "running"
         return [sbx.SandboxInfo(SANDBOX, "id-1", status, "")]
 
+    def responds(self, name: str) -> bool:
+        """Answer the probe that comes before a command."""
+        assert name == SANDBOX
+        return True
+
+    def probe(self, name: str, argv: list[str]) -> sbx.Completed:
+        """Answer ``df`` for a full disk."""
+        self.world.note("probe", name=name, argv=argv)
+        table = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+        row = "/dev/vda 20971520 20866000 0 100% /\n"
+        return sbx.Completed(0, (table + row).encode())
+
 
 _real_read = state.read_record
 
@@ -389,7 +401,12 @@ def _install_checks(world: World, replace: Replace) -> None:
         return list(world.read()["repairs"])
 
     def stop_sandbox(_ctx: contract.Context, name: str) -> bool:
-        world.note("stop", name=name)
+        folder = world.state / "projects" / PROJECT / "jobs"
+        marked = [
+            json.loads(path.read_text("utf-8")).get("stopped")
+            for path in folder.glob("*.json")
+        ]
+        world.note("stop", name=name, marked=marked)
         mode = world.read()["stop"]
         if mode == "error":
             raise contract.CabinError(
@@ -735,6 +752,51 @@ class StartTest(WorkerCase):
         self.assertIn("kept awake", " ".join(self.ctx.warnings))
         self.world.set(exit=0)
         self.assertEqual(self.ended(record)["state"], "succeeded")
+
+
+class CutOffJobTest(WorkerCase):
+    """A job that sbx or a stop cut off, and what is said about its end."""
+
+    def lost_after(self, ending: dict[str, Any], **control: Any) -> None:
+        """End a running job this way; expect ``lost`` and one stop."""
+        self.world.set(**control)
+        record = self.start()
+        self.world.set(**ending)
+        done = self.ended(record)
+        self.assertEqual((done["state"], done["exit_code"]), ("lost", None), done)
+        self.assertEqual(self.stops(), 1)
+
+    def test_the_daemon_was_restarted(self) -> None:
+        """sbx says that it lost its daemon, although ``ls`` answers again."""
+        self.lost_after({"exit": 1}, err="error: context canceled\n")
+
+    def test_the_sandbox_no_longer_runs(self) -> None:
+        """A job that was cut off by a stop is not a failed command."""
+        self.lost_after({"stopped": True})  # while the job runs
+
+    def test_a_stop_is_marked_before_it(self) -> None:
+        """What runs beside the job can see it while the stop is under way."""
+        record = self.start(timeout_s=10)
+        self.clock.advance(11)
+        done = self.ended(record)
+        folder = self.jobs_folder()
+        self.assertEqual(self.world.events("stop")[0]["marked"], [True], folder)
+        self.assertIs(done["stopped"], True)
+
+    def test_no_mark_without_a_stop(self) -> None:
+        """A command that failed by itself."""
+        record = self.start()
+        self.world.set(exit=3)
+        self.assertNotIn("stopped", self.ended(record))
+
+    def test_a_full_disk(self) -> None:
+        """The record says so, with the space used."""
+        self.world.set(err="cp: No space left on device\n")
+        record = self.start()
+        self.world.set(exit=1)
+        done = self.ended(record)
+        self.assertEqual(done["state"], "failed")
+        self.assertIn("is full: 19.9 of 20.0 GiB", done["message"] or "")
 
 
 class RefusedStartTest(WorkerCase):

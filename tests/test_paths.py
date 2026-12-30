@@ -6,6 +6,7 @@ import functools
 import os
 import shutil
 import tempfile
+import tracemalloc
 import unicodedata
 import unittest
 from collections.abc import Callable
@@ -144,6 +145,56 @@ class ProblemsTest(unittest.TestCase):
         """Only a folder may be listed again."""
         self.assertEqual(self.bad(file("a"), link("a", "b")), ["a"])
         self.assertEqual(self.bad(folder("a"), folder("a")), [])
+
+
+class CostTest(unittest.TestCase):
+    """What one name may cost and hold (review B3 and M2)."""
+
+    def peak(self, call: Callable[[], object]) -> int:
+        """Return the most memory that a call holds."""
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        call()
+        most = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return most
+
+    def test_a_deep_path(self) -> None:
+        """Memory grows with the depth, not with its square."""
+        deep = "a/" * 2000
+        for entries in ([file(deep + "f")], [link(deep + "l", "x")]):
+            for check in (paths.problems, paths.link_problems):
+                with self.subTest(kind=entries[0].kind, check=check.__name__):
+                    cost = self.peak(functools.partial(check, entries))
+                    self.assertLess(cost, 4_000_000)
+
+    def test_a_link_that_takes_very_many_steps(self) -> None:
+        """Following a link ends, however long the targets are."""
+        entries = [link("a", "./" * 5000 + "x"), link("b", "a")]
+        self.assertEqual([p.path for p in paths.problems(entries)], ["a", "b"])
+
+    def test_names_that_no_host_holds(self) -> None:
+        """Not UTF-8, more than 255 bytes, or a NUL in a link target."""
+        odd = b"\xff".decode("utf-8", "surrogateescape")
+        for entry in (
+            file(odd),
+            file(f"a/{odd}/b"),
+            link("l", odd),
+            link("l", "a\0b"),
+            file("n" * 256),
+            file("\u00e9" * 128),
+        ):
+            with self.subTest(entry=ascii(entry.path + entry.target)[:40]):
+                self.assertTrue(paths.problems([entry]))
+                self.assertTrue(paths.link_problems([entry]))
+        self.assertEqual(paths.problems([file("n" * 255)]), [])
+
+    def test_tree_size(self) -> None:
+        """The files and folders that names would create, up to a limit."""
+        names = ["a/b/c", "./a/b/d", "a", "."]
+        self.assertEqual(paths.tree_size(names, 10), 4)
+        self.assertEqual(paths.tree_size(names, 4), 4)
+        self.assertEqual(paths.tree_size(names, 1), 2)
 
 
 class CheckLocalTest(Refusing):

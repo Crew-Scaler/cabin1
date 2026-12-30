@@ -159,9 +159,10 @@ def create_sandbox(
     """Create a project, install or test sandbox and return its ID.
 
     The caller holds the project and a place, and has recorded the name. A helper
-    gets the image of its project, which has to be the pinned one, and it is
-    checked here. The caller of a project sandbox records the ID before it checks
-    anything, so that a refused sandbox is not an unknown one.
+    gets the image of its project, which has to be listed as the pinned or an
+    earlier one, and it is checked here. The caller of a project sandbox records
+    the ID before it checks anything, so that a refused sandbox is not an unknown
+    one.
     """
     if kind is contract.SandboxKind.PROJECT:
         wanted = contract.sandbox_name(project)
@@ -172,11 +173,14 @@ def create_sandbox(
     limits = state.load_limits()
     _check_disk(limits)
     pin = contract.image_pin()
+    digest = pin.digest
     if kind is not contract.SandboxKind.PROJECT:
         record = state.load_project(project, ctx.warnings)
-        if record and record["image_digest"] != pin.digest:
+        if record:
+            digest = record["image_digest"]
+        if not pin.lists(digest):
             raise _refused(
-                f"Project {project} has an earlier image than the pinned one, so no "
+                f"Project {project} has an image that is no longer listed, so no "
                 "helper sandbox can be made for it."
             )
     client = sbx.Sbx(limits)
@@ -185,7 +189,7 @@ def create_sandbox(
     ctx.changing()
     client.create(
         name,
-        image=pin.ref,
+        image=f"{pin.reference}@{digest}",
         cpus=limits.cpus,
         memory_gib=limits.memory_gib,
         disk_gib=limits.disk_gib,
@@ -203,8 +207,8 @@ def create_sandbox(
             retryable=True,
         )
     if kind is not contract.SandboxKind.PROJECT:
-        if (client.inspect(name) or {}).get("image_digest") != pin.digest:
-            raise _refused(f"Sandbox {name} does not use the pinned image.")
+        if (client.inspect(name) or {}).get("image_digest") != digest:
+            raise _refused(f"Sandbox {name} does not use the image of its project.")
     return entry.id
 
 

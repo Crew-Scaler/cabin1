@@ -5,9 +5,12 @@ are tested here with ``Sbx.run`` replaced by one that runs the command of the
 sandbox on the host, in a folder that stands for the project.
 """
 
+# One test module for each module of a unit, as tests/run.py lists them.
+# pylint: disable=too-many-lines
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import io
 import os
@@ -25,7 +28,7 @@ from unittest import mock
 
 from test_execute import PROJECT, SANDBOX, Host, configure
 
-from cabin1 import contract, copy, execute, paths, sbx
+from cabin1 import contract, copy, execute, paths, sbx, state
 
 
 class Local(Host):
@@ -76,6 +79,17 @@ class Local(Host):
             check=False,
         )
         return sbx.Completed(done.returncode, done.stdout or b"", done.stderr)
+
+    def send_back(self, content: bytes) -> None:
+        """Let the sandbox write these bytes."""
+
+        def answer(stdout: BinaryIO | None) -> sbx.Completed:
+            if stdout is None:
+                self.fail("the output is not redirected")
+            stdout.write(content)
+            return sbx.Completed(0)
+
+        self.answer = answer
 
     def context(self) -> contract.Context:
         """Return the context of ``cp``."""
@@ -206,17 +220,6 @@ class ReceiveTest(Local):
                 tar.addfile(info)
 
         self.send_back(data.getvalue())
-
-    def send_back(self, content: bytes) -> None:
-        """Let the sandbox write these bytes."""
-
-        def answer(stdout: BinaryIO | None) -> sbx.Completed:
-            if stdout is None:
-                self.fail("the output is not redirected")
-            stdout.write(content)
-            return sbx.Completed(0)
-
-        self.answer = answer
 
     def test_a_file(self) -> None:
         """To a new name, over an old file, or into a folder."""
@@ -357,14 +360,7 @@ class CopyOutLimitTest(Local):
                 tar.addfile(info, io.BytesIO(b"x"))
         content = data.getvalue()
         self.assertLess(len(content), self.LIMIT)
-
-        def answer(stdout: BinaryIO | None) -> sbx.Completed:
-            if stdout is None:
-                self.fail("the output is not redirected")
-            stdout.write(content)
-            return sbx.Completed(0)
-
-        self.answer = answer
+        self.send_back(content)
 
     def test_the_transfer(self) -> None:
         """What passes the limit is not kept, and no stop is left pending."""
@@ -403,6 +399,260 @@ class CopyOutLimitTest(Local):
         self.sparse(60_000, 40_000)
         self.assertEqual(self.receive("d"), ["f0", "f1"])
         self.assertEqual((self.host / "out" / "f0").stat().st_size, 60_000)
+
+
+def header(
+    name: str,
+    size: int = 0,
+    kind: bytes = tarfile.REGTYPE,
+    target: str = "",
+) -> bytes:
+    """Return one header block, also with a negative size."""
+    info = tarfile.TarInfo(name)
+    info.size, info.type, info.linkname = size, kind, target
+    return info.tobuf(tarfile.GNU_FORMAT)
+
+
+def pad(body: bytes) -> bytes:
+    """Fill the last block of a content."""
+    return body + b"\0" * (-len(body) % tarfile.BLOCKSIZE)
+
+
+def pax(*records: tuple[str, str], kind: bytes = tarfile.XHDTYPE) -> bytes:
+    """Return a pax header with these records."""
+    body = b""
+    for key, value in records:
+        tail = f" {key}={value}\n".encode()
+        length = len(tail)
+        while len(str(length)) + len(tail) != length:
+            length = len(str(length)) + len(tail)
+        body += str(length).encode() + tail
+    return header("h", len(body), kind) + pad(body)
+
+
+def folder_of(*blocks: bytes, end: bytes = b"\0" * 1024) -> bytes:
+    """Return the archive of a folder that has these blocks in it."""
+    return header(".", kind=tarfile.DIRTYPE) + b"".join(blocks) + end
+
+
+def long_names(count: int) -> bytes:
+    """Return GNU long-name headers, one after the other."""
+    return (header("h", 2, tarfile.GNUTYPE_LONGNAME) + pad(b"f\0")) * count
+
+
+def sparse_pax(*records: tuple[str, str]) -> bytes:
+    """Return a sparse file of one stored byte, described by these records."""
+    return pax(*records) + header("f", 1) + pad(b"x")
+
+
+# What the packing script never writes: a label, the archive and what is said.
+ODD = (
+    ("negative pax size", pax(("size", "-1536")) + header("f"), "negative size"),
+    ("negative header size", header("f", -512), "negative size"),
+    ("global header", pax(("k", "v"), kind=tarfile.XGLTYPE) + header("f"), "global"),
+    ("large pax header", pax(("comment", "x" * 70_000)) + header("f"), "oversized"),
+    (
+        "large long name",
+        header("h", 70_000, tarfile.GNUTYPE_LONGNAME) + pad(b"f" * 70_000),
+        "oversized",
+    ),
+    ("chained long names", long_names(1500) + header("f"), "repeated"),
+    ("two pax headers", pax(("a", "1")) + pax(("a", "1")) + header("f"), "repeated"),
+    ("header for nothing", pax(("a", "1")), "describes nothing"),
+    ("bad pax record", header("h", 5, tarfile.XHDTYPE) + pad(b"9 a=b"), "pax"),
+    ("size that is text", pax(("size", "1e3")) + header("f"), "not a number"),
+    ("content of a folder", header("d", 512, tarfile.DIRTYPE), "content"),
+    ("old sparse file", header("f", 0, tarfile.GNUTYPE_SPARSE), "sparse"),
+    (
+        "sparse file 0.0",
+        sparse_pax(("GNU.sparse.size", "1"), ("GNU.sparse.offset", "0")),
+        "sparse",
+    ),
+    (
+        "sparse file 1.0",
+        sparse_pax(("GNU.sparse.major", "1"), ("GNU.sparse.minor", "0")),
+        "sparse",
+    ),
+    (
+        "sparse map out of order",
+        sparse_pax(("GNU.sparse.map", "5,1,0,1"), ("GNU.sparse.size", "9")),
+        "sparse",
+    ),
+    (
+        "sparse map past the end",
+        sparse_pax(("GNU.sparse.map", "8,9"), ("GNU.sparse.size", "9")),
+        "sparse",
+    ),
+    (
+        "sparse map with a negative number",
+        sparse_pax(("GNU.sparse.map", "0,-1"), ("GNU.sparse.size", "9")),
+        "negative size",
+    ),
+    ("damaged header", header("f") + b"j" * 512 + header("g"), "not an archive"),
+)
+
+
+class ExportHost(Local):
+    """``receive_files`` of a folder, and what must hold when it is refused."""
+
+    ctx: contract.Context
+
+    def receive(self, content: bytes | None = None, source: str = "d") -> list[str]:
+        """Copy out of the sandbox into the new folder ``out``."""
+        if content is not None:
+            self.send_back(content)
+        self.ctx = self.context()
+        path = PurePosixPath(source)
+        return copy.receive_files(self.ctx, SANDBOX, path, self.host / "out")
+
+    def not_written(
+        self, content: bytes, code: contract.Exit, said: str
+    ) -> contract.CabinError:
+        """Expect a refusal that leaves the host as it was."""
+        error = self.refused(lambda: self.receive(content), code)
+        self.assertIn(said, error.message)
+        self.assertIs(self.ctx.changed, contract.Changed.NO)
+        self.assertEqual(self.names(self.host), [])
+        return error
+
+
+def unread() -> contextlib.AbstractContextManager[object]:
+    """Fail if ``tarfile`` reads a header: its own checks vary by release."""
+    return mock.patch.object(
+        tarfile.TarFile, "next", side_effect=AssertionError("tarfile read it")
+    )
+
+
+class HostileArchiveTest(ExportHost):
+    """Archives that a sandbox makes up (review B1, B2 and M2)."""
+
+    def test_refused_before_tarfile_reads(self) -> None:
+        """Exit code 6 on every release of ``tarfile``."""
+        for label, blocks, said in ODD:
+            with self.subTest(label), unread():
+                content = folder_of(blocks)
+                self.not_written(content, contract.Exit.COMMAND_FAILED, said)
+
+    def test_cut_off(self) -> None:
+        """Content or the end of the archive is missing."""
+        for label, content in (
+            ("content", folder_of(header("f", 4096), b"x" * 512, end=b"")),
+            ("end", folder_of(header("f"), end=b"")),
+            ("half a header", folder_of(header("f")[:100], end=b"")),
+        ):
+            with self.subTest(label), unread():
+                self.not_written(content, contract.Exit.COMMAND_FAILED, "cut-off")
+
+    def test_a_name_that_is_not_utf_8(self) -> None:
+        """A Linux name that the host cannot hold."""
+        odd = b"\xff".decode("utf-8", "surrogateescape")
+        for blocks in (header(odd), header("l", kind=tarfile.SYMTYPE, target=odd)):
+            error = self.not_written(folder_of(blocks), contract.Exit.INVALID, "UTF-8")
+            error.message.encode("utf-8")
+            error.data["problems"][0]["path"].encode("utf-8")
+
+    def test_a_name_too_long_for_the_host(self) -> None:
+        """One name of a path holds at most 255 bytes."""
+        content = folder_of(pax(("path", "n" * 300)) + header("n"))
+        error = self.not_written(content, contract.Exit.INVALID, "255 bytes")
+        self.assertLess(len(error.message), 1000)
+
+    def test_a_link_target_that_the_host_refuses(self) -> None:
+        """An ``OSError`` while writing is a refusal, with no temporary folder."""
+        link = pax(("linkpath", "x/" * 700 + "y")) + header("l", 0, tarfile.SYMTYPE)
+        content = folder_of(header("a"), link)
+        self.not_written(content, contract.Exit.COMMAND_FAILED, "cannot store")
+
+    def test_a_full_disk(self) -> None:
+        """Exit code 3, and neither the folder nor a temporary one stays."""
+        content = folder_of(header("a"), header("l", 0, tarfile.SYMTYPE, "a"))
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with mock.patch.object(os, "symlink", side_effect=full):
+            self.not_written(content, contract.Exit.PREREQUISITE, "disk space")
+
+    def test_a_long_name_of_a_single_file(self) -> None:
+        """A temporary name must not be longer than the name itself."""
+        name = "n" * 250
+        self.put(self.box, name, "one")
+        self.assertEqual(
+            copy.receive_files(self.context(), SANDBOX, PurePosixPath(name), self.host),
+            [name],
+        )
+        self.assertEqual(self.names(self.host), [name])
+
+
+class CopyOutTreeLimitTest(ExportHost):
+    """The limits of the number, depth and length of names (review B3, M1)."""
+
+    def limited(self, **limits: int) -> None:
+        """Set limits of the owner."""
+        configure(self.env, **limits)
+
+    def over(self, content: bytes, name: str, limit: int) -> None:
+        """Exit code 8 with the limit named."""
+        error = self.not_written(content, contract.Exit.REFUSED, name)
+        self.assertIn(f"({limit}", error.message)
+        self.assertEqual(error.next, "cabin1 exec --project t-1 -- ls -la")
+
+    def test_too_many_entries(self) -> None:
+        """Empty files count, and reading stops at the limit."""
+        self.limited(copy_out_max_entries=5)
+        files = [header(f"f{number}") for number in range(5)]
+        self.assertEqual(len(self.receive(folder_of(*files))), 5)
+        shutil.rmtree(self.host / "out")
+        with unread():
+            content = folder_of(*files, header("f5"), header("f6"))
+            self.over(content, "copy_out_max_entries", 5)
+
+    def test_folders_that_only_a_path_names_count(self) -> None:
+        """What would be created counts, not what is listed."""
+        self.limited(copy_out_max_entries=5)
+        content = folder_of(header("a/b/c/d/e/f"))
+        self.over(content, "copy_out_max_entries", 5)
+
+    def test_too_deep(self) -> None:
+        """The depth of a path."""
+        self.limited(copy_out_max_depth=4)
+        self.assertEqual(self.receive(folder_of(header("./a/b/c/d"))), ["a/b/c/d"])
+        shutil.rmtree(self.host / "out")
+        content = folder_of(header("./a/b/c/d/e"))
+        self.over(content, "copy_out_max_depth", 4)
+
+    def test_too_long(self) -> None:
+        """The bytes of a path or of a link target."""
+        self.limited(copy_out_max_path_bytes=20)
+        for blocks in (
+            header("abcdefghij/abcdefghij"),
+            header("l", 0, tarfile.SYMTYPE, "./" * 11 + "a"),
+        ):
+            self.over(folder_of(blocks), "copy_out_max_path_bytes", 20)
+
+    def test_the_shipped_limits_take_a_dependency_tree(self) -> None:
+        """Deep paths, long names and more than 100000 files are usual."""
+        limits = state.load_limits()
+        self.assertGreaterEqual(limits.copy_out_max_entries, 200_000)
+        self.assertGreaterEqual(limits.copy_out_max_depth, 100)
+        self.assertGreaterEqual(limits.copy_out_max_path_bytes, 4096)
+        name = "/".join(["node_modules", "@scope", "a-package"] * 20) + "/caf\u00e9.js"
+        self.put(self.box, f"d/{name}")
+        self.assertEqual(self.receive(), [name])
+
+
+class IsolationTest(Local):
+    """The scripts in the sandbox do not import what the project has."""
+
+    def test_modules_of_the_project_are_not_used(self) -> None:
+        """A ``tarfile.py`` in the project folder stays a file."""
+        for name in ("tarfile.py", "shutil.py"):
+            self.put(self.box, name, "raise SystemExit(99)\n")
+        self.put(self.host, "a", "one")
+        copy.send_files(self.context(), SANDBOX, self.host, ["a"], PurePosixPath("in"))
+        self.assertEqual((self.box / "in" / "a").read_text("utf-8"), "one")
+        out = self.host / "out"
+        copy.receive_files(self.context(), SANDBOX, PurePosixPath("in"), out)
+        self.assertEqual(self.names(out), ["a"])
+        for call in self.calls:
+            self.assertEqual(call[3:6], ["python3", "-I", "-c"])
 
 
 def sent_back(text: str, folder: bool = False) -> str:
@@ -540,6 +790,20 @@ class CommandTest(CommandHost):
         self.assertEqual(self.stops(), 0)
         self.assertEqual(self.markers(), [])
         self.env.settle()
+
+    def test_copy_out_of_an_odd_archive(self) -> None:
+        """A refusal, not an unexpected error: no file and no marker stays."""
+        self.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for code, content in (
+            (6, folder_of(long_names(1500), header("f"))),
+            (2, folder_of(pax(("path", "n" * 300)) + header("n"))),
+        ):
+            with self.subTest(code=code):
+                self.script(stdout=content.decode("ascii"))
+                data = self.cp("--out", "d", "--to", "got", code=code)
+                self.assertEqual(data["changed"], "no", data)
+                self.assertEqual(list(self.staging.iterdir()), [])
+                self.assertEqual(self.markers(), [])
 
     def test_killed_caller(self) -> None:
         """The marker leads to a pending stop."""

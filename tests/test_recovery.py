@@ -923,6 +923,124 @@ class CommandRebuildTest(RecoveryCase):
         self.check_command("run", "--project", PROJECT, "--", "true")
 
 
+class ReplacedSandboxTest(RecoveryCase):
+    """A sandbox of that name with another ID is never stopped (section 9)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.project()
+        self.fake.remove_sandbox(NAME)
+        self.fake.add_sandbox(NAME, status="running")
+        self.fake.add_rule(NAME, "**", "deny")
+
+    def untouched(self) -> None:
+        """It still runs and was not asked to stop."""
+        self.assertEqual(self.calls("stop"), [])
+        self.assertEqual(self.status(), "running")
+
+    def test_stop_sandbox(self) -> None:
+        """The recorded sandbox counts as gone."""
+        ctx = self.context()
+        self.assertTrue(recovery.stop_sandbox(ctx, NAME))
+        self.assertIn("not the one", " ".join(ctx.warnings))
+        self.untouched()
+
+    def test_stop_command(self) -> None:
+        """Exit code 8: the owner decides."""
+        code, data = self.cabin1("stop", "--project", PROJECT)
+        self.assertEqual((code, data.get("next")), (8, "ask_owner"), data)
+        self.untouched()
+
+    def test_a_pending_stop(self) -> None:
+        """It was for the recorded sandbox, which is gone."""
+        self.pend()
+        execute.settle_pending_stop(self.context(), PROJECT, 0)
+        self.untouched()
+
+    def test_create(self) -> None:
+        """Refused with exit code 5 before anything is done to it."""
+        result = self.made.run("create", "--project", PROJECT)
+        self.assertEqual(result.code, 5, result.stdout)
+        self.untouched()
+
+
+class UnansweringTest(RecoveryCase):
+    """A sandbox that does not answer, with real commands and workers."""
+
+    def configure(self) -> None:
+        """Probes are given up on after a moment."""
+        limits = {**common.SHORT_LIMITS, "probe_timeout_s": 1}
+        config = {"format": contract.FORMAT, "limits": limits}
+        contract.paths().config.write_text(json.dumps(config), "utf-8")
+
+    def process(self, *argv: str) -> dict[str, Any]:
+        """Run cabin1 as a process and expect success."""
+        result = self.made.run(*argv)
+        data = jsoncheck.check(result.stdout, result.code)
+        self.assertEqual(result.code, 0, f"{data}\n{result.stderr}")
+        return data
+
+    def test_the_job_beside_it_is_lost(self) -> None:
+        """One stop; the sandbox is started again and the command runs."""
+        self.project()
+        self.fake.on("exec", contains="make", hang=True)
+        job = self.process("run", "--project", PROJECT, "--", "make")["job"]["id"]
+        self.fake.on("exec", contains="true", hang=True, times=1)
+        self.process("exec", "--project", PROJECT, "--", "ls")
+        self.made.settle()
+        record = self.job_record(job)
+        self.assertEqual(record["state"], "lost", record)
+        self.assertIn("did not answer", record["message"])
+        self.assertEqual(len(self.calls("stop")), 1)
+        self.assertEqual(self.status(), "running")
+        jobs = contract.paths().project(PROJECT) / "jobs"
+        self.assertEqual(list(jobs.glob("*.lost")), [])
+
+    def test_before_a_new_job(self) -> None:
+        """``run`` looks too."""
+        self.project()
+        self.fake.on("exec", contains="true", hang=True, times=1)
+        data = self.process("run", "--project", PROJECT, "--", "make")
+        self.made.settle()
+        self.assertEqual(len(self.calls("stop")), 1)
+        self.assertIn("did not answer", " ".join(data["warnings"]))
+
+
+class StoppedSandboxTest(RecoveryCase):
+    """A stopped sandbox hides its ports, so it is checked again once it runs."""
+
+    def test_run_is_refused(self) -> None:
+        """No job is recorded, nothing of the user runs, and it is stopped again."""
+        self.project()
+        ports = [{"host_port": 8000}]
+        self.fake.set_sandbox(NAME, status="stopped", ports=ports)
+        result = self.made.run("run", "--project", PROJECT, "--", "make")
+        data = jsoncheck.check(result.stdout, result.code)
+        self.made.settle()
+        self.assertEqual(result.code, 8, f"{data}\n{result.stderr}")
+        self.assertEqual((data["changed"], data["next"]), ("no", "ask_owner"), data)
+        self.assertEqual([f["check"] for f in data["findings"]], ["published-port"])
+        self.assertEqual([c for c in self.calls("exec") if "make" in c], [])
+        self.assertEqual((len(self.calls("stop")), self.status()), (1, "stopped"))
+        jobs = contract.paths().project(PROJECT) / "jobs"
+        self.assertEqual(list(jobs.glob("*.json")), [])
+
+    def test_stopped_again_while_checked(self) -> None:
+        """A check of a stopped sandbox says nothing about its ports."""
+        self.project()
+        self.fake.set_sandbox(NAME, status="stopped")
+
+        def check(_ctx: contract.Context, _project: str) -> None:
+            # Another command stopped it in the meantime.
+            self.fake.set_sandbox(NAME, status="stopped")
+
+        with mock.patch.object(defaults, "require_ready", check):
+            with self.assertRaises(contract.CabinError) as caught:
+                recovery.start_checked(self.context(), PROJECT, False)
+        self.assertEqual(caught.exception.code, contract.Exit.TEMPORARY)
+        self.assertTrue(caught.exception.retryable)
+
+
 class RepairTest(RecoveryCase):
     """``cabin1 repair``."""
 

@@ -682,7 +682,7 @@ class WorkerRunTest(unittest.TestCase):
         """Through the real sbx client: failed, stopped, and the file bounded."""
         config = {"format": 1, "limits": {"job_output_max_bytes": 1000}}
         (self.env.state / "config.json").write_text(json.dumps(config), "utf-8")
-        self.env.fake.on("exec", stdout="x" * 500_000, hang=True)
+        self.env.fake.on("exec", contains="make", stdout="x" * 500_000, hang=True)
         first = self.run_job()["job"]["id"]
         job = self.show(first, "--wait", "30")
         self.assertEqual((job["state"], job["truncated"]), ("failed", True), job)
@@ -693,7 +693,7 @@ class WorkerRunTest(unittest.TestCase):
 
     def test_second_run_then_deadline(self) -> None:
         """A second job is refused; the first ends at its deadline (T-47, T-32)."""
-        self.env.fake.on("exec", hang=True)
+        self.env.fake.on("exec", contains="make", hang=True)
         first = self.run_job("--timeout", "100")["job"]["id"]
         second = self.cabin1("run", "--project", PROJECT, "--wait", "0", "--", "true")
         self.assertEqual(second["exit_code"], 5, second)
@@ -706,7 +706,7 @@ class WorkerRunTest(unittest.TestCase):
 
     def test_killed_worker(self) -> None:
         """Lost, output readable, and written down by the next job (T-44)."""
-        self.env.fake.on("exec", stdout="so far\n", hang=True, times=1)
+        self.env.fake.on("exec", contains="make", stdout="so far\n", hang=True, times=1)
         first = self.run_job()["job"]["id"]
         self.until_output(first)
         path = self.folder / f"{first}.json"

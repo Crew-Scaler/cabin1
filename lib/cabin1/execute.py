@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import os
+import re
 import shlex
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, BinaryIO
@@ -43,6 +44,10 @@ _STOPPING = (
     contract.JobState.LOST.value,
 )
 _SBX_FAILED = "sbx failed while a command ran."
+# What a program says when the disk of the sandbox is full, and a field of ``df``.
+_NO_SPACE = b"No space left on device"
+_BLOCKS = re.compile(r"[0-9]{1,18}")
+_GIB_BLOCKS = 1024**2  # blocks of 1024 bytes in one GiB
 
 clear_pending_stops = pending.clear_pending_stops
 pending_stop = pending.pending_stop
@@ -110,8 +115,8 @@ def _running(client: sbx.Sbx, name: str) -> bool | None:
 def _job_stopped_sandbox(ctx: contract.Context, project: str, since: str) -> bool:
     """Tell whether a job beside the command led to a stop since ``since``.
 
-    Its worker stops the sandbox before it records the end, so a live job past
-    its deadline counts too.
+    A worker marks its record ``stopped`` before it stops the sandbox, and records
+    the end after that. A live job past its deadline is about to do so.
     """
     for path in (contract.paths().project(project) / "jobs").glob("*.json"):
         if not contract.valid_id(path.stem):
@@ -126,14 +131,15 @@ def _job_stopped_sandbox(ctx: contract.Context, project: str, since: str) -> boo
         if record.get("state") == contract.JobState.RUNNING.value:
             started = record.get("started_awake")
             limit = record.get("timeout_s")
-            if (
+            overdue = (
                 isinstance(started, (int, float))
                 and isinstance(limit, int)
                 and started + limit <= contract.clock().awake()
-                and locks.is_locked(path.with_suffix(".lock"))
-            ):
+            )
+            stopping = record.get("stopped") or overdue
+            if stopping and locks.is_locked(path.with_suffix(".lock")):
                 return True
-        elif record.get("state") in _STOPPING:
+        elif record.get("state") in _STOPPING or record.get("stopped"):
             ended = record.get("ended_at")
             if isinstance(ended, str) and ended >= since:
                 return True
@@ -170,6 +176,27 @@ def _check_not_cut_off(
         changed=contract.Changed.UNKNOWN,
         data=output(done),
     )
+
+
+def disk_full(client: sbx.Sbx, sandbox: str, said: bytes) -> str | None:
+    """Say how full the disk is, if what a command said is that it is full."""
+    if _NO_SPACE not in said:
+        return None
+    used = "the space used is unknown"
+    try:
+        done = client.probe(sandbox, ["df", "-Pk", "."])
+    except contract.CabinError:
+        done = None  # the message below says that it is not known
+    else:
+        if done is None:
+            defaults.expired_probe(sandbox)
+    if done and not done.exit_code:
+        rows = done.stdout.decode("utf-8", "replace").splitlines()
+        fields = rows[1].split() if len(rows) > 1 else []
+        if len(fields) > 2 and all(map(_BLOCKS.fullmatch, fields[1:3])):
+            size, taken = (int(field) / _GIB_BLOCKS for field in fields[1:3])
+            used = f"{taken:.1f} of {size:.1f} GiB are used"
+    return f"The disk of sandbox {sandbox} is full: {used}; delete generated files."
 
 
 # pylint: disable-next=too-many-arguments,too-many-positional-arguments
@@ -214,6 +241,9 @@ def run_inside(
         return dataclasses.replace(done, timed_out=True)
     if done.exit_code:
         _check_not_cut_off(ctx, client, sandbox, since, done)
+        full = disk_full(client, sandbox, done.stdout + done.stderr)
+        if full:
+            ctx.warn(full)
     return done
 
 
@@ -306,10 +336,12 @@ def project_work(ctx: contract.Context, project: str) -> Iterator[None]:
         with operations.using(ctx, project, contract.Lock.SHARED, end.remaining()):
             used = True
             record = _require_project(ctx, project)
+            was_running = recovery.is_running(project)
             defaults.require_ready(ctx, project)
             with locks.places(
                 [record["sandbox"]], limits.max_running, running, end.remaining()
             ):
+                recovery.start_checked(ctx, project, was_running)
                 yield
     except contract.CabinError as error:
         if used:
@@ -335,10 +367,24 @@ def audited(
         state.audit(ctx.command.label, project, code, ctx.changed, detail)
 
 
+def too_long(project: str, maximum: int, argv: Sequence[str]) -> contract.CabinError:
+    """Refuse a ``--timeout`` above the configured job timeout."""
+    again = ["cabin1", "run", "--project", project, "--timeout", str(maximum)]
+    return contract.CabinError(
+        contract.Exit.INVALID,
+        f"--timeout may be at most {maximum} seconds, the configured job_timeout_s.",
+        next=shlex.join([*again, "--", *argv]),
+    )
+
+
 def _exec(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
     argv: list[str] = ctx.args["argv"]
-    timeout_s: int = ctx.args["timeout"] or state.load_limits().exec_timeout_s
+    limits = state.load_limits()
+    asked: int | None = ctx.args["timeout"]
+    if asked is not None and asked > limits.job_timeout_s:
+        raise too_long(project, limits.job_timeout_s, argv)
+    timeout_s = asked or min(limits.exec_timeout_s, limits.job_timeout_s)
     with project_work(ctx, project):
         with audited(ctx, project, {"timeout_s": timeout_s}):
             done = run_command(ctx, project, argv, timeout_s)

@@ -394,6 +394,21 @@ class CutOffTest(Host):
         self.assertEqual(self.stops(), 0)
         self.assertFalse(self.pending_file().exists())
 
+    def test_the_sandbox_is_stopped_while_the_command_runs(self) -> None:
+        """It ran when the command started (T-59)."""
+        self.script(exit=137)
+        running = self.env.start(
+            "exec", "--project", PROJECT, "--", "make", pause_at="exec"
+        )
+        running.wait_until_paused()
+        self.env.fake.set_sandbox(SANDBOX, status="stopped")
+        running.release()
+        result = running.finish()
+        self.assertEqual(result.code, 11, result.stdout)
+        self.assertEqual(len(self.commands()), 1)
+        self.assertEqual(self.stops(), 0)
+        self.assertFalse(self.pending_file().exists())
+
     def test_the_job_beside_it_timed_out(self) -> None:
         """Also while its worker is still stopping the sandbox (T-59)."""
         record: dict[str, Any] = {
@@ -430,6 +445,163 @@ class InterruptionTest(unittest.TestCase):
             with self.subTest(command=command.name):
                 argv = functools.partial(common.example_argv, command=command)
                 processes.check_interruption(self.make_env, argv, command.steps)
+
+
+class UnansweringTest(Host):
+    """``sbx exec NAME true`` does not finish within its limit (section 11)."""
+
+    def hang_probe(self, **more: Any) -> None:
+        """Let ``true`` hang."""
+        configure(self.env, probe_timeout_s=1)
+        self.env.fake.on("exec", contains="true", hang=True, **more)
+
+    def made(self) -> list[list[str]]:
+        """Return the runs of the user's command."""
+        return [argv for argv in self.commands() if argv[-1] == "make"]
+
+    def test_stopped_once_and_started_again(self) -> None:
+        """Then the command runs."""
+        self.hang_probe(times=1)
+        data = self.exec("make")
+        self.assertEqual((self.stops(), len(self.made())), (1, 1))
+        self.assertIn("did not answer", " ".join(data["warnings"]))
+        self.assertIs(data["cleanup_pending"], False)
+
+    def test_still_no_answer(self) -> None:
+        """The command does not run, and nothing is left running."""
+        self.hang_probe()
+        data = self.exec("make", code=10)
+        self.assertEqual(self.made(), [])
+        self.assertIn("sbx daemon restart", data["message"])
+        self.assertIs(data["cleanup_pending"], False)
+        self.assertEqual(self.status(), "stopped")
+
+
+class TimeoutBoundTest(Host):
+    """``exec --timeout`` is bounded by the job timeout."""
+
+    def test_above_the_job_timeout(self) -> None:
+        """Exit code 2 with the maximum, and ``run`` as the next step."""
+        configure(self.env, job_timeout_s=100)
+        data = self.exec(timeout=101, code=2)
+        self.assertEqual(data["changed"], "no")
+        self.assertIn("100", data["message"])
+        self.assertEqual(data["next"], "cabin1 run --project t-1 --timeout 100 -- true")
+        self.assertEqual(self.env.fake.calls(), [])
+        self.exec(timeout=100)
+
+    def test_the_default_is_bounded_too(self) -> None:
+        """A lower job timeout of the owner also bounds a plain ``exec``."""
+        configure(self.env, job_timeout_s=30)
+        self.exec("make")
+        self.assertIn("30", self.commands()[0])
+
+
+class FullDiskTest(Host):
+    """A full sandbox disk is reported with the space used (section 11)."""
+
+    TABLE = (
+        "Filesystem 1024-blocks     Used Available Capacity Mounted on\n"
+        "/dev/vda      20971520 20866000    105520     100% /\n"
+    )
+
+    def full(self, **table: Any) -> str:
+        """Run a command that finds the disk full; return the warnings."""
+        self.script(exit=1, stderr="write: No space left on device\n", apply=True)
+        self.env.fake.on("exec", contains="df", **table)
+        return " ".join(self.exec("make", code=6)["warnings"])
+
+    def test_reported_with_the_space_used(self) -> None:
+        """In GiB, as sbx shows the disk."""
+        text = self.full(stdout=self.TABLE)
+        self.assertIn("disk of sandbox cabin1-t-1 is full", text)
+        self.assertIn("19.9 of 20.0 GiB", text)
+
+    def test_space_that_cannot_be_read(self) -> None:
+        """Still reported."""
+        self.assertIn("space used is unknown", self.full(exit=1, stdout="?"))
+
+
+class StoppedForTheJobTest(Host):
+    """A job that ended with its sandbox stopped cuts ``exec`` off (T-59)."""
+
+    def beside(self, code: int, **fields: Any) -> None:
+        """Fail a command beside a job record; expect this exit code."""
+        record: dict[str, Any] = {
+            "format": contract.FORMAT,
+            "id": "job-1",
+            "project": PROJECT,
+            "state": contract.JobState.FAILED.value,
+            "started_awake": contract.clock().awake(),
+            "timeout_s": 3600,
+            "ended_at": "2999-01-01T00:00:00Z",
+            **fields,
+        }
+        path = contract.paths().job(PROJECT, "job-1")
+        state.write_record(path, record)
+        self.script(exit=137, apply=True)
+        with self.held(contract.Lock.JOB), locks.file_lock(path.with_suffix(".lock")):
+            self.exec("make", code=code)
+
+    def test_ended_as_failed_with_a_stop(self) -> None:
+        """For its output or an exposure, also if the sandbox runs again."""
+        self.beside(11, stopped=True)
+
+    def test_while_the_worker_stops_the_sandbox(self) -> None:
+        """The end is not recorded yet."""
+        running = contract.JobState.RUNNING.value
+        self.beside(11, state=running, ended_at=None, stopped=True)
+
+    def test_failed_without_a_stop(self) -> None:
+        """A job whose command failed says nothing about this one."""
+        self.beside(6)
+
+
+class StoppedSandboxTest(Host):
+    """A stopped sandbox hides its ports, so it is checked again once it runs."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env.fake.set_sandbox(SANDBOX, status="stopped")
+
+    def executions(self) -> list[list[str]]:
+        """Return every ``sbx exec`` call, probes included."""
+        return [
+            call["argv"] for call in self.env.fake.calls() if call["argv"][0] == "exec"
+        ]
+
+    def refused(self, *argv: str) -> None:
+        """Start a sandbox with a published port; nothing of the user's runs."""
+        self.env.fake.set_sandbox(SANDBOX, ports=[{"host_port": 8000}])
+        data = self.run_cabin1(*argv, code=8)
+        self.assertEqual((data["changed"], data["next"]), ("no", "ask_owner"), data)
+        self.assertEqual([f["check"] for f in data["findings"]], ["published-port"])
+        self.assertEqual(self.commands(), [])
+        for call in self.executions():  # only the probes of cabin1
+            self.assertIn("/usr/bin/timeout", call)
+        self.assertEqual((self.stops(), self.status()), (1, "stopped"))
+        self.assertIsNone(execute.pending_stop(PROJECT))
+
+    def test_exec_is_refused(self) -> None:
+        """Also the next time: the stop hid the port again."""
+        self.refused("exec", "--project", PROJECT, "--", "make")
+        self.run_cabin1("exec", "--project", PROJECT, "--", "make", code=8)
+        self.assertEqual(self.commands(), [])
+
+    def test_cp_is_refused(self) -> None:
+        """Nothing is copied into it."""
+        folder = contract.paths().project(PROJECT) / "staging"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "in.txt").write_text("text", "utf-8")
+        source = str(folder / "in.txt")
+        self.refused("cp", "--project", PROJECT, "--in", source, "--to", "a")
+
+    def test_one_that_passes_is_used(self) -> None:
+        """It is started with a harmless probe, then the command runs."""
+        self.exec("make")
+        self.assertEqual(self.executions()[0][-1], "true")
+        self.assertEqual(len(self.commands()), 1)
+        self.assertEqual(self.stops(), 0)
 
 
 class PendingStopTest(Host):

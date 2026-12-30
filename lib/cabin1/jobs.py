@@ -12,9 +12,8 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 from cabin1 import contract, execute, state, worker
@@ -130,16 +129,6 @@ def _require_disk(limits: contract.Limits) -> None:
         )
 
 
-def _too_long(project: str, maximum: int, argv: Sequence[str]) -> contract.CabinError:
-    """Refuse a ``--timeout`` above the configured job timeout."""
-    again = ["cabin1", "run", "--project", project, "--timeout", str(maximum)]
-    return contract.CabinError(
-        contract.Exit.INVALID,
-        f"--timeout may be at most {maximum} seconds, the configured job_timeout_s.",
-        next=shlex.join([*again, "--", *argv]),
-    )
-
-
 def _run(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
     # Before the worker, which would make lock files for an unknown project. The
@@ -149,7 +138,7 @@ def _run(ctx: contract.Context) -> dict[str, Any]:
     limits = state.load_limits()
     timeout_s: int = ctx.args["timeout"] or limits.job_timeout_s
     if timeout_s > limits.job_timeout_s:
-        raise _too_long(project, limits.job_timeout_s, ctx.args["argv"])
+        raise execute.too_long(project, limits.job_timeout_s, ctx.args["argv"])
     _require_disk(limits)
     record = worker.start(
         ctx,
@@ -220,7 +209,7 @@ def _write_lost(ctx: contract.Context, project: str, job_id: str) -> bool:
         )
         ctx.did_change()
     # The files that only a live job needs.
-    for suffix in (".cancel", ".cut", ".lock"):
+    for suffix in (".cancel", ".cut", ".lock", ".lost"):
         path.with_suffix(suffix).unlink(missing_ok=True)
     return unwritten
 
