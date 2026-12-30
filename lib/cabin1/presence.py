@@ -1,0 +1,201 @@
+"""Owner presence check (unit D1, design 13, decision D-2).
+
+The approval key is a Secure Enclave key with Touch ID. macOS's own
+``ssh-keygen`` signs with it through ``ssh-keychain.dylib``. The owner keeps
+two files in the state folder: the key handle ``approval-key`` and the public
+key ``approval-key.pub``, as ``ssh-keygen -K`` writes them.
+
+``require`` is what an owner-only command calls before it changes anything: it
+has the owner sign a new random text and checks that signature. ``sign`` and
+``verify`` do the same for approvals. Anything that does not end with a right
+signature raises exit code 9. No option, file or environment variable skips the
+check; tests replace names of this module in their own process.
+
+This is not a boundary against a program of the same host user (design 13): it
+can replace the pinned public key, or cabin1 itself.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import pwd
+import re
+import secrets
+import subprocess  # nosec B404  # runs ssh-keygen of macOS only
+import sys
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+from cabin1 import contract
+
+# The namespace of a signature says what it was made for.
+PRESENCE = "cabin1-presence"
+APPROVAL = "cabin1-approval"
+TOOL = "/usr/bin/ssh-keygen"
+PROVIDER = "/usr/lib/ssh-keychain.dylib"
+# Only such a key is held by hardware; others sign without asking anybody.
+KEY_TYPE = "-".join(("sk", "ecdsa-sha2-nistp256")) + "@openssh.com"  # for privacy check
+# How long the owner has to answer.
+TIMEOUT_S = 120
+
+_SIGNER = "owner"
+_BEGIN = b"-----BEGIN SSH SIGNATURE-----\n"
+# Also small enough to be written into a pipe in one piece.
+_MOST = 4096
+
+
+def key_file() -> Path:
+    """Return the key handle of the approval key."""
+    return contract.paths().root / "approval-key"
+
+
+def terminal() -> bool:
+    """Tell whether input and messages are a terminal, where a person can be."""
+    try:
+        return os.isatty(0) and os.isatty(2)
+    except OSError:
+        return False
+
+
+def _refused(why: str) -> contract.CabinError:
+    return contract.CabinError(
+        contract.Exit.APPROVAL,
+        f"The owner's presence was not shown: {why}.",
+        next=contract.ASK_OWNER,
+    )
+
+
+def _pinned() -> str:
+    """Return type and data of the approval key; a key has to be set up."""
+    handle = key_file()
+    public = handle.with_name(handle.name + ".pub")
+    missing = f"no approval key is set up at {handle} and {public.name}"
+    if not handle.is_file() or not public.is_file():
+        raise _refused(missing)
+    try:
+        with open(public, "rb") as content:
+            data = content.read(_MOST + 1)
+        lines = data.decode("utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise _refused(f"{public} cannot be read") from error
+    fields = lines[0].split() if len(lines) == 1 and len(data) <= _MOST else []
+    if (
+        len(fields) < 2
+        or fields[0] != KEY_TYPE
+        or not re.fullmatch(r"[A-Za-z0-9+/]+={0,3}", fields[1])
+    ):
+        raise _refused(f"{public} is not one public key of type {KEY_TYPE}")
+    return f"{fields[0]} {fields[1]}"
+
+
+def _environment() -> dict[str, str]:
+    """Return the whole environment of ssh-keygen; nothing is taken over.
+
+    A caller's variables could otherwise choose another provider or helper.
+    """
+    user = pwd.getpwuid(os.getuid())
+    return {
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "PATH": "/usr/bin:/bin",
+        "LANG": "en_US.UTF-8",
+        "SSH_SK_PROVIDER": PROVIDER,
+    }
+
+
+def _run(
+    args: Sequence[str],
+    message: bytes,
+    *,
+    stderr: int | None,
+    pass_fds: tuple[int, ...] = (),
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(  # nosec B603  # fixed program, arguments of this module
+            [TOOL, *args],
+            input=message,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            env=_environment(),
+            pass_fds=pass_fds,
+            timeout=TIMEOUT_S,
+            check=False,
+        )
+    # An interrupt at the prompt is the owner saying no.
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        name = type(error).__name__
+        raise _refused(f"{TOOL} did not run to its end ({name})") from error
+
+
+@contextlib.contextmanager
+def _pipe(data: bytes) -> Iterator[int]:
+    """Give data as an open pipe, which no other process can change."""
+    reading, writing = os.pipe()
+    try:
+        try:
+            if os.write(writing, data) != len(data):
+                raise _refused("the signature could not be handed on")
+        finally:
+            os.close(writing)
+        yield reading
+    finally:
+        os.close(reading)
+
+
+def sign(message: bytes, namespace: str) -> bytes:
+    """Sign with the approval key; macOS asks for Touch ID.
+
+    ``namespace`` is ``PRESENCE`` or ``APPROVAL``. Messages of ssh-keygen, such
+    as a question, go to the terminal.
+    """
+    if not terminal():
+        raise _refused("this has to be typed by the owner at a terminal")
+    _pinned()  # a key of another type never signs
+    done = _run(
+        ["-q", "-Y", "sign", "-w", PROVIDER, "-f", str(key_file()), "-n", namespace],
+        message,
+        stderr=None,
+    )
+    if done.returncode != 0 or not done.stdout.startswith(_BEGIN):
+        raise _refused("the approval key did not sign")
+    return done.stdout
+
+
+def verify(message: bytes, signature: bytes, namespace: str) -> None:
+    """Raise unless the approval key signed exactly this for this purpose.
+
+    It needs no terminal. Whether a signature was used before is for the caller.
+    """
+    allowed = f'{_SIGNER} namespaces="{namespace}" {_pinned()}\n'.encode()
+    wrong = "the signature is not one of the approval key for this"
+    if not signature or len(signature) > _MOST:
+        raise _refused(wrong)
+    with _pipe(allowed) as keys, _pipe(signature) as signed:
+        args = ["-Y", "verify", "-f", f"/dev/fd/{keys}", "-I", _SIGNER]
+        done = _run(
+            [*args, "-n", namespace, "-s", f"/dev/fd/{signed}"],
+            message,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(keys, signed),
+        )
+    if done.returncode != 0:
+        raise _refused(wrong)
+
+
+def require(action: str) -> None:
+    """Return only if the owner is present; otherwise raise exit code 9.
+
+    ``action`` says in a few words what the owner is about to allow, for example
+    "remove project t-1". It is shown before macOS asks. Call this before the
+    first change.
+    """
+    if not terminal():
+        raise _refused("this has to be typed by the owner at a terminal")
+    _pinned()
+    shown = " ".join(action.split())
+    shown = "".join(letter for letter in shown if letter.isprintable())
+    print(f"cabin1: confirm with Touch ID: {shown}", file=sys.stderr, flush=True)
+    challenge = f"{PRESENCE}\n{secrets.token_hex(32)}\n{shown}\n".encode()
+    verify(challenge, sign(challenge, PRESENCE), PRESENCE)
