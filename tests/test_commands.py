@@ -13,11 +13,14 @@ import unittest
 from collections.abc import Callable
 
 from kit import common, env, jsoncheck
+from test_execute import recent_backup
 
 from cabin1 import contract
 
 REGISTRY = contract.discover()
 CORE = "doctor setup create exec cp run job stop repair status".split()
+# These make a recovery point when they end, if the newest backup is old.
+BACKS_UP = ("exec", "cp", "run")
 
 
 def label(command: contract.Command) -> str:
@@ -39,6 +42,13 @@ class CommandCase(unittest.TestCase):
         for command in commands:
             if isinstance(command.handler, contract.Stub):
                 self.skipTest(f"{command.handler.unit} is not built")
+
+    def without_recovery_point(
+        self, made: env.Env, *commands: contract.Command
+    ) -> None:
+        """Keep a recovery point out of a test that is about the commands."""
+        if any(command.name in BACKS_UP for command in commands):
+            recent_backup(made)
 
     def prepare(self, made: env.Env, command: contract.Command) -> None:
         """Give the command the project it needs, or skip."""
@@ -224,6 +234,7 @@ class LockingTest(CommandCase):
                 self.need_built(first, second)
                 made = self.make_env()
                 self.prepare(made, first if first.needs_project else second)
+                self.without_recovery_point(made, first, second)
                 common.check_pair(made, first, second)
 
 
@@ -241,6 +252,7 @@ class InterruptionTest(CommandCase):
             def make() -> env.Env:
                 made = self.make_env()
                 self.prepare(made, command)
+                self.without_recovery_point(made, command)
                 return made
 
             common.check_command_interruption(make, command)

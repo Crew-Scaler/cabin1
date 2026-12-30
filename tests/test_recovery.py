@@ -20,6 +20,7 @@ from typing import Any
 from unittest import mock
 
 from kit import common, env, jsoncheck
+from test_execute import recent_backup
 
 from cabin1 import (
     contract,
@@ -967,6 +968,12 @@ class ReplacedSandboxTest(RecoveryCase):
 class UnansweringTest(RecoveryCase):
     """A sandbox that does not answer, with real commands and workers."""
 
+    def project(self, *args: Any, **kwargs: Any) -> str:
+        """With a recent backup: these tests count stops, not recovery points."""
+        ident = super().project(*args, **kwargs)
+        recent_backup(self.made)
+        return ident
+
     def configure(self) -> None:
         """Probes are given up on after a moment."""
         limits = {**common.SHORT_LIMITS, "probe_timeout_s": 1}
@@ -1008,6 +1015,12 @@ class UnansweringTest(RecoveryCase):
 
 class StoppedSandboxTest(RecoveryCase):
     """A stopped sandbox hides its ports, so it is checked again once it runs."""
+
+    def project(self, *args: Any, **kwargs: Any) -> str:
+        """With a recent backup: these tests count stops, not recovery points."""
+        ident = super().project(*args, **kwargs)
+        recent_backup(self.made)
+        return ident
 
     def test_run_is_refused(self) -> None:
         """No job is recorded, nothing of the user runs, and it is stopped again."""

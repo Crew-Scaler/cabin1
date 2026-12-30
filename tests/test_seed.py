@@ -459,7 +459,9 @@ class InterruptedTest(SeedCase):
                 self.assertTrue(data["warnings"])
                 self.assert_unfilled()
                 self.assertEqual(self.folder("operations"), [])
-                self.assertEqual([j["state"] for j in self.folder("jobs")], ["lost"])
+                jobs = sorted((j["kind"], j["state"]) for j in self.folder("jobs"))
+                # ``exec`` ends with a recovery point: there is no backup (D-15).
+                self.assertEqual(jobs, [("backup", "succeeded"), ("seed", "lost")])
 
     def test_moved_files_are_kept(self) -> None:
         """Interrupted after the move, the seed is finished with its backup."""

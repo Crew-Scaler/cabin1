@@ -26,6 +26,7 @@ from unittest import mock
 from kit import common
 from kit import env as kit_env
 from kit import jsoncheck
+from test_execute import recent_backup
 
 from cabin1 import (
     contract,
@@ -635,6 +636,7 @@ class WorkerRunTest(unittest.TestCase):
         with mock.patch.object(contract, "state_root", lambda: self.env.state):
             state.save_project(_project_record(sandbox_id))
         self.folder = self.env.state / "projects" / PROJECT / "jobs"
+        recent_backup(self.env)  # so that no recovery point is due
 
     def cabin1(self, *argv: str) -> dict[str, Any]:
         """Run one command and return its checked JSON object."""
@@ -679,6 +681,16 @@ class WorkerRunTest(unittest.TestCase):
         # The declared steps of both commands, for the interruption tests.
         self.assertEqual(self.env.steps_reached(), ["record", "start", "read"])
         self.env.settle()
+
+    def test_recovery_point_after_a_run(self) -> None:
+        """Without a recent backup one is made in the background (D-15)."""
+        backups = self.env.state / "projects" / PROJECT / "backups"
+        shutil.rmtree(backups)
+        job_id = self.run_job()["job"]["id"]
+        self.assertEqual(self.show(job_id, "--wait", "30")["state"], "succeeded")
+        self.env.settle()
+        found = [json.loads(p.read_text("utf-8")) for p in backups.glob("*.json")]
+        self.assertEqual([r["origin"] for r in found], ["automatic"])
 
     def test_output_past_the_limit(self) -> None:
         """Through the real sbx client: failed, stopped, and the file bounded."""

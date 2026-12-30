@@ -241,30 +241,47 @@ def _order(record: contract.BackupRecord) -> tuple[str, str]:
 def _valid(value: dict[str, Any], project: str, item: str) -> bool:
     return (
         all(isinstance(value.get(name), kind) for name, kind in _FIELDS.items())
+        # None is a value of the seed, so it must be there.
+        and isinstance(value.get("seed", ""), (dict, type(None)))
         and value["id"] == item
         and value["project"] == project
         and value["origin"] in ORIGINS
     )
 
 
+def find(
+    project: str, item: object, warnings: list[str]
+) -> contract.BackupRecord | None:
+    """Return the backup of this ID, if it has a valid record and a file.
+
+    No checksum is compared. ``item`` may come from a record or the caller. A
+    record that is not valid gives a warning; one that cannot be read raises
+    ``state.Damaged``.
+    """
+    if not isinstance(item, str) or not contract.valid_id(item):
+        return None
+    value = state.read_record(contract.paths().backup_record(project, item), warnings)
+    if value is None:
+        return None
+    if not _valid(value, project, item):
+        warnings.append(f"The record of backup {item} of {project} is not valid.")
+        return None
+    if not contract.paths().backup(project, item).is_file():
+        return None
+    return cast(contract.BackupRecord, value)
+
+
 def _records(project: str, warnings: list[str]) -> list[contract.BackupRecord]:
     """Return the backups that have a valid record and a file, oldest first."""
     found = []
     for path in _folder(project).glob("*.json"):
-        item = path.stem
-        if not contract.valid_id(item):
-            continue
         try:
-            value = state.read_record(path, warnings)
+            record = find(project, path.stem, warnings)
         except state.Damaged as error:
             warnings.append(error.message)
             continue
-        if value is None:
-            continue
-        if not _valid(value, project, item):
-            warnings.append(f"The record of backup {item} of {project} is not valid.")
-        elif contract.paths().backup(project, item).is_file():
-            found.append(cast(contract.BackupRecord, value))
+        if record is not None:
+            found.append(record)
     return sorted(found, key=_order)
 
 
@@ -840,11 +857,11 @@ def recovery_point(ctx: contract.Context, project: str) -> None:
     without holding the project. It returns once a worker has taken the project;
     the worker compares the files and copies them in the background.
     """
+    # The worker takes the lock and the steps of ``backup``.
+    own = contract.Context(COMMANDS[0], {"project": project, "wait": 0})
     try:
         if not _due(ctx, project):
             return
-        # The worker takes the lock and the steps of ``backup``.
-        own = contract.Context(COMMANDS[0], {"project": project, "wait": 0})
         worker.start(
             own,
             project,
@@ -858,6 +875,8 @@ def recovery_point(ctx: contract.Context, project: str) -> None:
             ctx.warn(f"No recovery point was made: {error.message}")
     except Exception as error:  # pylint: disable=broad-exception-caught
         ctx.warn(f"No recovery point was made: {type(error).__name__}: {error}")
+    finally:
+        ctx.warnings.extend(own.warnings)  # what the start of the worker found
 
 
 # --- The worker's part -------------------------------------------------------

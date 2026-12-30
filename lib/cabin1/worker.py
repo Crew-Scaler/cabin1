@@ -418,6 +418,7 @@ class _Worker:
         self.reported = False
         self.warned = 0  # warnings that the report carried
         self.sandbox = ""
+        self.unchecked = False  # the repeated check ended the job
         self.ctx: contract.Context
         self.limits: contract.Limits
         self.client: sbx.Sbx
@@ -472,6 +473,8 @@ class _Worker:
             ):
                 self._work(task, wait_s)
             self._settle(wait_s)
+            if self.kind is contract.JobKind.RUN:
+                self._recovery_point()
 
     def _work(self, task: Task | None, wait_s: float) -> None:
         """Under the project lock: check, then run the job."""
@@ -743,6 +746,7 @@ class _Worker:
         try:
             findings = defaults.exposed(self.ctx, self.sandbox)
         except contract.CabinError as error:
+            self.unchecked = True
             return _End(
                 contract.JobState.LOST,
                 f"The sandbox could not be checked: {error.message}",
@@ -750,6 +754,7 @@ class _Worker:
             )
         if not findings:
             return None
+        self.unchecked = True
         reasons = " ".join(finding.message for finding in findings)
         return _End(
             contract.JobState.FAILED, f"The sandbox was exposed: {reasons}", stop=True
@@ -842,6 +847,22 @@ class _Worker:
             note = f"A pending stop was not carried out: {failure.message}"
             old = self.record["message"]
             self.record["message"] = f"{old} {note}" if old else note
+            state.write_record(self.path, self.record)
+
+    def _recovery_point(self) -> None:
+        """Back up what the job changed, if design 10 asks for it (D-15).
+
+        None is made if the sandbox was stopped for what ``stop`` or the repeated
+        check said: it is not started again on its own.
+        """
+        if self.unchecked or self.record["state"] == contract.JobState.CANCELLED.value:
+            return
+        seen = len(self.ctx.warnings)
+        execute.recovery_point(self.ctx, self.project)
+        if new := self.ctx.warnings[seen:]:
+            # The job has ended; its record is where this can still be told.
+            data = self.record["data"]
+            data["warnings"] = [*data.get("warnings", []), *new]
             state.write_record(self.path, self.record)
 
 

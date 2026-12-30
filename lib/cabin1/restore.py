@@ -53,7 +53,7 @@ def _source(
     ctx: contract.Context, project: str, wanted: str | None
 ) -> contract.BackupRecord:
     """Return the backup to restore."""
-    found = None if wanted is None else remove.noted_backup(ctx, project, wanted)
+    found = None if wanted is None else backup.find(project, wanted, ctx.warnings)
     if found is None:
         which = f" {wanted}" if wanted else ""
         raise contract.CabinError(

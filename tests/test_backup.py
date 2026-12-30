@@ -601,6 +601,43 @@ class LatestCheckTest(Box):
             self.assertTrue([w for w in warnings if item in w], warnings)
         self.assertFalse([w for w in warnings if first in w], warnings)
 
+    def test_find(self) -> None:
+        """One record by its ID, checked like those of ``latest``."""
+        first = add_record("agent", 1)
+        add_record("agent", 2)
+        warnings: list[str] = []
+        found = backup.find(PROJECT, first, warnings)
+        self.assertEqual(found and found["id"], first)
+        for other in ("20260101000000-none", "../x", "", None, 5):
+            self.assertIsNone(backup.find(PROJECT, other, warnings), other)
+        contract.paths().backup(PROJECT, first).unlink()
+        self.assertIsNone(backup.find(PROJECT, first, warnings))
+        self.assertEqual(warnings, [])
+
+    def test_find_a_wrong_record(self) -> None:
+        """A missing or wrong field: not a backup, and said so."""
+        first = add_record("agent", 1)
+        path = contract.paths().backup_record(PROJECT, first)
+        whole = json.loads(path.read_text("utf-8"))
+        cases = [{k: v for k, v in whole.items() if k != name} for name in whole]
+        cases += [{**whole, "seed": "x"}, {**whole, "size": "1"}]
+        for changed in cases:
+            if "format" not in changed:
+                continue  # state itself refuses that
+            with self.subTest(fields=sorted(changed)):
+                path.write_text(json.dumps(changed), "utf-8")
+                warnings: list[str] = []
+                self.assertIsNone(backup.find(PROJECT, first, warnings))
+                self.assertIsNone(backup.latest(PROJECT, warnings))
+                self.assertIn(first, " ".join(warnings))
+
+    def test_find_an_unreadable_record(self) -> None:
+        """A named record that cannot be read is an error, not an absence."""
+        first = add_record("agent", 1)
+        contract.paths().backup_record(PROJECT, first).write_text("{", "utf-8")
+        with self.assertRaises(state.Damaged):
+            backup.find(PROJECT, first, [])
+
     def create_and_wait(self) -> contract.BackupRecord:
         """Make a backup, then let a minute pass."""
         made = self.create()
@@ -876,6 +913,17 @@ class RecoveryPointTest(Box):
         (self.box / "new").write_text("", "utf-8")
         self.point()
         self.assertEqual(self.origins(), ["agent", "automatic"])
+
+    def test_warnings_of_the_worker(self) -> None:
+        """What the worker reports when it starts reaches the command."""
+
+        def start(ctx: contract.Context, *_args: Any, **_options: Any) -> None:
+            ctx.warn("An interrupted command was cleaned up.")
+
+        self.patch(worker, "start", start)
+        ctx = self.context()
+        backup.recovery_point(ctx, PROJECT)
+        self.assertEqual(ctx.warnings, ["An interrupted command was cleaned up."])
 
     def test_in_the_background(self) -> None:
         """The command that asks does not wait for the copy."""

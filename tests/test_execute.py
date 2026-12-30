@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
+import io
 import json
+import shutil
 import sys
+import tarfile
 import unittest
 from collections.abc import Iterator
 from pathlib import Path
@@ -50,6 +54,43 @@ def configure(made: kit_env.Env, **limits: int) -> None:
     (made.state / "config.json").write_text(json.dumps(config), "utf-8")
 
 
+def recent_backup(made: kit_env.Env) -> str:
+    """Record a backup of an empty project so new that no recovery point is due.
+
+    For the tests of commands themselves: design 10 makes a recovery point when
+    one of them ends and the newest backup is more than an hour old.
+    """
+    content = io.BytesIO()
+    with tarfile.open(fileobj=content, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        seed = tarfile.TarInfo("cabin1/seed.json")
+        seed.size = 4
+        tar.addfile(seed, io.BytesIO(b"null"))
+        top = tarfile.TarInfo("files")
+        top.type = tarfile.DIRTYPE
+        tar.addfile(top)
+    data = content.getvalue()
+    item = contract.new_id()
+    with mock.patch.object(contract, "state_root", lambda: made.state):
+        path = contract.paths().backup(PROJECT, item)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(data)
+        record = contract.BackupRecord(
+            format=contract.FORMAT,
+            id=item,
+            project=PROJECT,
+            sandbox_id="s",
+            created_at=contract.timestamp(),
+            origin="agent",
+            size=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+            skipped=[],
+            settings={},
+            seed=None,
+        )
+        state.write_record(contract.paths().backup_record(PROJECT, item), record)
+    return item
+
+
 def make_project(made: kit_env.Env) -> str:
     """Add a project and its sandbox, as ``create`` would; return the ID."""
     digest = contract.image_pin().digest
@@ -72,6 +113,7 @@ class Host(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.sandbox_id = make_project(self.env)
+        recent_backup(self.env)
 
     def run_cabin1(self, *argv: str, code: int = 0, **options: Any) -> dict[str, Any]:
         """Run a command, check its JSON and exit code, and return the object."""
@@ -130,6 +172,26 @@ class Host(unittest.TestCase):
         if found is None:
             self.fail("there is no pending stop")
         return found
+
+    def forget_backups(self) -> None:
+        """Remove every backup, so that a recovery point is due."""
+        folder = self.env.state / "projects" / PROJECT / "backups"
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def backup_jobs(self) -> list[dict[str, Any]]:
+        """Return the backup jobs, after all processes of cabin1 ended."""
+        self.env.settle()
+        folder = self.env.state / "projects" / PROJECT / "jobs"
+        found = [json.loads(p.read_text("utf-8")) for p in folder.glob("*.json")]
+        return [job for job in found if job["kind"] == "backup"]
+
+    def origins(self) -> list[str]:
+        """Return the origins of the backups, after all processes ended."""
+        self.env.settle()
+        folder = self.env.state / "projects" / PROJECT / "backups"
+        return sorted(
+            json.loads(p.read_text("utf-8"))["origin"] for p in folder.glob("*.json")
+        )
 
     @contextlib.contextmanager
     def held(self, mode: contract.Lock) -> Iterator[None]:
@@ -429,6 +491,7 @@ class InterruptionTest(unittest.TestCase):
         made = kit_env.Env(program=Path(__file__).resolve())
         self.addCleanup(made.close)
         make_project(made)
+        recent_backup(made)  # the steps of a recovery point are not these
         return made
 
     def test_every_step(self) -> None:
@@ -711,6 +774,80 @@ class PendingStopTest(Host):
             self.settle(stops=False)
         self.assertEqual(caught.exception.code, contract.Exit.REFUSED)
         self.assertIsNotNone(execute.pending_stop(PROJECT))
+
+
+class RecoveryPointTest(Host):
+    """A recovery point when ``exec`` ends (design 10 "When", D-15)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.forget_backups()
+
+    def test_after_a_command(self) -> None:
+        """Without a recent backup one is made; the result is as before."""
+        data = self.exec()
+        self.assertEqual((data["command_exit_code"], data["warnings"]), (0, []))
+        self.assertEqual(self.origins(), ["automatic"])
+        self.assertEqual([j["state"] for j in self.backup_jobs()], ["succeeded"])
+
+    def test_after_a_failed_command(self) -> None:
+        """Also then, and the failure is reported as it is."""
+        self.env.fake.on("exec", contains="fail-me", exit=3)
+        data = self.exec("fail-me", code=6)
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(self.origins(), ["automatic"])
+
+    def test_not_with_a_recent_backup(self) -> None:
+        """Less than an hour old: nothing is started."""
+        recent_backup(self.env)
+        self.exec()
+        self.assertEqual(self.backup_jobs(), [])
+
+    def test_after_an_hour(self) -> None:
+        """An older backup lets a job look for changes."""
+        recent_backup(self.env)
+        self.env.clock.advance(3700)
+        self.exec()
+        self.assertEqual(len(self.backup_jobs()), 1)
+
+    def test_not_when_the_command_did_not_run(self) -> None:
+        """A refused ``exec`` and one that had to give up leave no job."""
+        with self.held(contract.Lock.EXCLUSIVE):
+            self.exec(code=5)
+        self.env.fake.add_rule(None, "example.com:443")
+        self.exec(code=8)
+        self.assertEqual(self.backup_jobs(), [])
+
+    def test_not_after_a_cut_off_command(self) -> None:
+        """``stop`` cuts it off; starting the sandbox again would undo that."""
+        self.script(exit=137)
+        running = self.env.start(
+            "exec", "--project", PROJECT, "--", "make", pause_at="exec"
+        )
+        running.wait_until_paused()
+        self.env.fake.set_sandbox(SANDBOX, status="stopped")
+        running.release()
+        self.assertEqual(running.finish().code, 11)
+        self.assertEqual(self.backup_jobs(), [])
+        self.assertEqual(self.status(), "stopped")
+
+    def test_a_busy_project_is_left_alone(self) -> None:
+        """Other work holds the project: skipped without a word."""
+        with self.held(contract.Lock.SHARED):
+            data = self.exec()
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(self.backup_jobs(), [])
+
+    def test_a_failure_only_warns(self) -> None:
+        """The result and the exit code stay those of the command."""
+        configure(self.env, min_free_disk_gib=10**9)
+        data = self.exec()
+        self.assertEqual(data["command_exit_code"], 0)
+        self.assertIn("No recovery point was made", " ".join(data["warnings"]))
+        self.env.fake.on("exec", contains="fail-me", exit=3)
+        data = self.exec("fail-me", code=6)
+        self.assertIn("No recovery point was made", " ".join(data["warnings"]))
+        self.assertEqual(self.backup_jobs(), [])
 
 
 if __name__ == "__main__":

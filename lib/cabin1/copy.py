@@ -920,24 +920,27 @@ def _cp(ctx: contract.Context) -> dict[str, Any]:
         source = _source(ctx.args["out"])
         parts = paths.staged_parts(to, project)
         _check_export(project, parts, source)
-    with execute.project_work(ctx, project):
-        with execute.marked(ctx, project):
-            detail: dict[str, Any] = {"direction": "out" if upload is None else "in"}
-            with execute.audited(ctx, project, detail):
-                if upload is not None:
-                    _send(ctx, sandbox, upload)
-                    files = upload.files
-                else:
-                    place = functools.partial(_staged_target, project, parts)
-                    files, path = _receive(ctx, sandbox, source, place)
-                    landed = str(path)
-                detail["files"] = len(files)
-    return {
-        "files": files,
-        "path": landed,  # in the project for --in, on the host for --out
-        "staging": str(contract.paths().staging(project)),
-        "cleanup_pending": execute.pending_stop(project) is not None,
-    }
+    with execute.then_recovery_point(ctx, project) as changing:
+        with execute.project_work(ctx, project):
+            with execute.marked(ctx, project):
+                way = "out" if upload is None else "in"
+                detail: dict[str, Any] = {"direction": way}
+                with execute.audited(ctx, project, detail):
+                    if upload is not None:
+                        changing()
+                        _send(ctx, sandbox, upload)
+                        files = upload.files
+                    else:
+                        place = functools.partial(_staged_target, project, parts)
+                        files, path = _receive(ctx, sandbox, source, place)
+                        landed = str(path)
+                    detail["files"] = len(files)
+        return {
+            "files": files,
+            "path": landed,  # in the project for --in, on the host for --out
+            "staging": str(contract.paths().staging(project)),
+            "cleanup_pending": execute.pending_stop(project) is not None,
+        }
 
 
 COMMANDS = (

@@ -107,6 +107,21 @@ class RestoreTest(RestoreCase):
         audit = (self.made.state / "audit.jsonl").read_text("utf-8").splitlines()
         self.assertEqual(json.loads(audit[-1])["command"], "restore")
 
+    def test_a_damaged_record_named_by_id(self) -> None:
+        """A record changed by hand gives a proper error and changes nothing."""
+        item = removed_project(self.made)
+        path = self.made.state / "projects" / PROJECT / "backups" / f"{item}.json"
+        whole = json.loads(path.read_text("utf-8"))
+        for field in ("size", "seed", "settings"):
+            with self.subTest(missing=field):
+                changed = {k: v for k, v in whole.items() if k != field}
+                path.write_text(json.dumps(changed), "utf-8")
+                data = self.owner(*RESTORE, "--backup", item, code=4)
+                self.assertEqual(data["changed"], "no")
+                self.assertIn(item, " ".join(data["warnings"]))
+                self.assertNotIn(NAME, self.fake.sandboxes())
+                self.assertFalse(project_file(self.made).exists())
+
     def test_seed_of_the_backup(self) -> None:
         """The record says again where the files came from."""
         make_project(self.made)

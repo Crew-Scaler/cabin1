@@ -19,7 +19,7 @@ import dataclasses
 import os
 import re
 import shlex
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, BinaryIO
 
 from cabin1 import (
@@ -351,6 +351,40 @@ def project_work(ctx: contract.Context, project: str) -> Iterator[None]:
     _settle_after(ctx, project)
 
 
+def recovery_point(ctx: contract.Context, project: str) -> None:
+    """Make a recovery point if one is due (design 10 "When", D-15).
+
+    Call it without holding the project. It only ever adds warnings.
+    """
+    # Late, because ``backup`` uses this module.
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from cabin1 import backup
+
+    backup.recovery_point(ctx, project)
+
+
+@contextlib.contextmanager
+def then_recovery_point(
+    ctx: contract.Context, project: str
+) -> Iterator[Callable[[], None]]:
+    """Make a recovery point after the block, also if the command failed.
+
+    The block holds and releases the project inside. It calls what it is given
+    before it runs a command or changes files; without that call nothing is done.
+    Nothing is done after a command that was cut off either: ``stop`` does that,
+    and a recovery point would start the sandbox again.
+    """
+    calls: list[None] = []
+    try:
+        yield lambda: calls.append(None)
+    except contract.CabinError as error:
+        if calls and error.code is not contract.Exit.CUT_OFF:
+            recovery_point(ctx, project)
+        raise
+    if calls:
+        recovery_point(ctx, project)
+
+
 @contextlib.contextmanager
 def audited(
     ctx: contract.Context, project: str, detail: Mapping[str, Any]
@@ -385,18 +419,22 @@ def _exec(ctx: contract.Context) -> dict[str, Any]:
     if asked is not None and asked > limits.job_timeout_s:
         raise too_long(project, limits.job_timeout_s, argv)
     timeout_s = asked or min(limits.exec_timeout_s, limits.job_timeout_s)
-    with project_work(ctx, project):
-        with audited(ctx, project, {"timeout_s": timeout_s}):
-            done = run_command(ctx, project, argv, timeout_s)
-            again = ["cabin1", "run", "--project", project, "--", *argv]
-            # A failed "ls -la" must not point to itself.
-            on_failure = contract.ASK_OWNER if argv == ["ls", "-la"] else look(project)
-            require_success(done, on_failure, shlex.join(again))
-    return {
-        **output(done),
-        "command_exit_code": done.exit_code,
-        "cleanup_pending": pending_stop(project) is not None,
-    }
+    with then_recovery_point(ctx, project) as starting:
+        with project_work(ctx, project):
+            with audited(ctx, project, {"timeout_s": timeout_s}):
+                starting()
+                done = run_command(ctx, project, argv, timeout_s)
+                again = ["cabin1", "run", "--project", project, "--", *argv]
+                # A failed "ls -la" must not point to itself.
+                plain = argv == ["ls", "-la"]
+                on_failure = contract.ASK_OWNER if plain else look(project)
+                require_success(done, on_failure, shlex.join(again))
+        # The result is taken before the recovery point can change anything.
+        return {
+            **output(done),
+            "command_exit_code": done.exit_code,
+            "cleanup_pending": pending_stop(project) is not None,
+        }
 
 
 COMMANDS = (

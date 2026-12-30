@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, cast
+from typing import Any
 
 from cabin1 import (
     backup,
@@ -69,24 +69,6 @@ def another(name: str) -> contract.CabinError:
         f"Sandbox {name} is not the one cabin1 recorded; it is left alone.",
         next=contract.ASK_OWNER,
     )
-
-
-def noted_backup(
-    ctx: contract.Context, project: str, item: object
-) -> contract.BackupRecord | None:
-    """Return the backup of this ID, if it has its record and its file.
-
-    No checksum is compared. ``item`` may come from a record or the caller.
-    """
-    if not isinstance(item, str) or not contract.valid_id(item):
-        return None
-    paths = contract.paths()
-    found = state.read_record(paths.backup_record(project, item), ctx.warnings)
-    if found is None or found.get("id") != item:
-        return None
-    if not paths.backup(project, item).is_file():
-        return None
-    return cast(contract.BackupRecord, found)
 
 
 def verified_backup(
@@ -255,7 +237,7 @@ def _finishable(
     """Return the backup that lets an interrupted ``rm`` go on, or why not."""
     project = operation["project"]
     try:
-        saved = noted_backup(ctx, project, operation["data"].get("backup"))
+        saved = backup.find(project, operation["data"].get("backup"), ctx.warnings)
         if saved is None:
             return "No complete backup is noted for it."
         backup.check(project, saved)

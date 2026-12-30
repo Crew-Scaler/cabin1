@@ -30,6 +30,7 @@ from kit import env as kit_env
 from kit.clock import FakeClock, OffsetClock
 
 from cabin1 import (
+    backup,
     contract,
     defaults,
     execute,
@@ -65,6 +66,7 @@ WORK = contract.Command(
 )
 
 _DEFAULTS: dict[str, Any] = {
+    "recovery_warns": False,
     "exit": None,  # exit code of the session once it ends
     "stopped": False,
     "stop": "ok",  # ok, stuck or error
@@ -501,6 +503,13 @@ def install(world: World, replace: Replace) -> None:
     replace(worker, "CAFFEINATE", str(world.caffeinate))
     _install_locks(world, replace)
     _install_checks(world, replace)
+
+    def recovery_point(ctx: contract.Context, project: str) -> None:
+        world.note("recovery-point", project=project)
+        if world.read()["recovery_warns"]:
+            ctx.warn("No recovery point was made: a test.")
+
+    replace(backup, "recovery_point", recovery_point)
 
 
 def as_worker(root: Path, argv: list[str]) -> int:
@@ -1310,6 +1319,71 @@ class ReadTest(WorkerCase):
         self.assertEqual(worker.output(PROJECT, "j1", 20), ("", "", False))
         item = self._output_files(b"")
         self.assertEqual(worker.output(PROJECT, item, 20), ("", "", False))
+
+
+class RecoveryPointTest(WorkerCase):
+    """A recovery point when a ``run`` job ends (design 10 "When", D-15)."""
+
+    def finished(self, code: int = 0) -> contract.JobRecord:
+        """Run a job to its end."""
+        record = self.start()
+        self.world.set(exit=code)
+        self.ended(record)
+        return self.read(record)
+
+    def test_once_after_the_project_is_free(self) -> None:
+        """After the lock, the place and the pending stop."""
+        self.assertEqual(self.finished()["state"], "succeeded")
+        points = self.world.events("recovery-point")
+        self.assertEqual([p["project"] for p in points], [PROJECT])
+        names = self.world.names()
+        for earlier in ("places-released", "released", "settle"):
+            self.assertLess(names.index(earlier), names.index("recovery-point"))
+
+    def test_after_a_failed_job(self) -> None:
+        """Also then; the job keeps its result."""
+        done = self.finished(3)
+        self.assertEqual((done["state"], done["exit_code"]), ("failed", 3))
+        self.assertEqual(len(self.world.events("recovery-point")), 1)
+
+    def test_its_warnings_are_kept(self) -> None:
+        """The job record is where they can still be told."""
+        self.world.set(recovery_warns=True)
+        done = self.finished()
+        self.assertEqual((done["state"], done["exit_code"]), ("succeeded", 0))
+        self.assertIn(
+            "No recovery point was made: a test.", done["data"].get("warnings", [])
+        )
+
+    def test_not_after_a_cancelled_job(self) -> None:
+        """``stop`` cancels; starting the sandbox again would undo that."""
+        record = self.start()
+        worker.cancel(PROJECT)
+        self.reap()
+        self.assertEqual(self.read(record)["state"], "cancelled")
+        self.assertEqual(self.world.events("recovery-point"), [])
+
+    def not_after_a_check(self, answer: object) -> None:
+        """A job that the repeated check ends gets no recovery point."""
+        self.world.set(exposed=answer)
+        record = self.start()
+        self.clock.advance(61)
+        self.ended(record)
+        self.assertEqual(self.stops(), 1)
+        self.assertEqual(self.world.events("recovery-point"), [])
+
+    def test_not_after_an_exposed_sandbox(self) -> None:
+        """What was stopped for that is not started again on its own."""
+        self.not_after_a_check(["A port is published."])
+
+    def test_not_after_a_check_that_cannot_be_made(self) -> None:
+        """Nor what could not be checked."""
+        self.not_after_a_check("error")
+
+    def test_not_after_another_kind_of_job(self) -> None:
+        """A backup job must not lead to the next one."""
+        self.ended(self.start_task("good"))
+        self.assertEqual(self.world.events("recovery-point"), [])
 
 
 class TaskTest(WorkerCase):

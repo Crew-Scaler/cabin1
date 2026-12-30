@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 from unittest import mock
 
-from test_execute import PROJECT, SANDBOX, Host, configure
+from test_execute import PROJECT, SANDBOX, Host, configure, recent_backup
 
 from cabin1 import contract, copy, execute, paths, sbx, state
 
@@ -1004,6 +1004,39 @@ class SwapTest(CommandHost):
         )
         self.assertEqual(secret.read_text("utf-8"), "secret-of-the-owner\n")
         self.assertEqual(os.stat(secret).st_nlink, 2)
+
+
+class RecoveryPointTest(CommandHost):
+    """A recovery point when ``cp --in`` ends (design 10 "When", D-15)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.forget_backups()
+
+    def test_after_copy_in(self) -> None:
+        """Without a recent backup one is made; the result is as before."""
+        data = self.cp("--in", str(self.source()), "--to", "new.txt")
+        self.assertEqual((data["files"], data["warnings"]), (["new.txt"], []))
+        self.assertEqual(self.origins(), ["automatic"])
+
+    def test_after_a_failed_copy_in(self) -> None:
+        """The sandbox may hold a part of it."""
+        self.env.fake.on("exec", contains="timeout", exit=1, times=1)
+        self.cp("--in", str(self.source()), "--to", "new.txt", code=6)
+        self.assertEqual(self.origins(), ["automatic"])
+
+    def test_not_with_a_recent_backup(self) -> None:
+        """Less than an hour old: nothing is started."""
+        recent_backup(self.env)
+        self.cp("--in", str(self.source()), "--to", "new.txt")
+        self.assertEqual(self.backup_jobs(), [])
+
+    def test_not_after_copy_out_or_a_refused_copy(self) -> None:
+        """``--out`` changes no file of the project; a bad path copies nothing."""
+        self.env.fake.on("exec", contains="timeout", exit=1, times=1)
+        self.cp("--out", "a.txt", "--to", "a.txt", code=6)
+        self.cp("--in", str(self.source()), "--to", "../x", code=2)
+        self.assertEqual(self.backup_jobs(), [])
 
 
 if __name__ == "__main__":
