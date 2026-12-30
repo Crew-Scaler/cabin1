@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import dataclasses
+import functools
 import io
 import json
 import shutil
+import subprocess  # nosec B404  # git, for the example repository
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from kit import REPO, jsoncheck, processes, snapshot
-from kit.env import Env, Result
+from kit.env import TEST_STATE, Env, Result
 
 from cabin1 import contract
 
@@ -71,6 +75,49 @@ def release_data(folder: Path, digest: str = "", earlier: tuple[str, ...] = ()) 
     path.write_text(json.dumps(data), "utf-8")
 
 
+@functools.cache
+def _example_repository() -> Path:
+    """Return a small repository, one for each test process.
+
+    Its path is in ``repos.json`` and so in the fingerprint; two runs that are
+    compared have to see the same one.
+    """
+    TEST_STATE.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=TEST_STATE))
+    atexit.register(shutil.rmtree, folder, ignore_errors=True)
+    (folder / "README.md").write_text("example\n", "utf-8")
+    fixed = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(folder),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test",
+        "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test",
+        "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z",
+    }
+    for words in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "one"]):
+        subprocess.run(  # nosec B603 B607  # git of macOS, fixed arguments
+            ["git", *words], cwd=folder, env=fixed, check=True, timeout=60
+        )
+    return folder
+
+
+def _approve_example_repository(env: Env) -> None:
+    """Approve the repository ``demo`` that the example of ``seed`` names."""
+    env.owner_present = True
+    try:
+        url = str(_example_repository())
+        result = env.run("repo", "add", "--repo", "demo", "--url", url)
+    finally:
+        env.owner_present = False
+    # 5: a test approved its own ``demo`` already, which then stands.
+    if result.code not in (0, 5):
+        raise AssertionError(f"repo add failed: {result.stdout}{result.stderr}")
+    env.clear_trace()
+
+
 def example_argv(env: Env, command: contract.Command) -> list[str]:
     """Return the example command line of a command."""
     (env.tmp / "in.txt").write_text("in\n", "utf-8")
@@ -79,6 +126,8 @@ def example_argv(env: Env, command: contract.Command) -> list[str]:
         staging = contract.StatePaths(env.state).staging(PROJECT)
         staging.mkdir(mode=0o700, parents=True, exist_ok=True)
         (staging / "in.txt").write_text("in\n", "utf-8")
+    if command.name == "seed":
+        _approve_example_repository(env)
     words = command.name.split() + ([command.flag] if command.flag else [])
     return words + [a.replace("{tmp}", str(env.tmp)) for a in command.example]
 
