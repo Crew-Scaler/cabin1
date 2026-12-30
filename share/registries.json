@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "registries": {
+    "uv": ["pypi.org", "files.pythonhosted.org"],
+    "pip": ["pypi.org", "files.pythonhosted.org"],
+    "npm": ["registry.npmjs.org"]
+  }
+}
