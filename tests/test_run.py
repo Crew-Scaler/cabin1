@@ -35,6 +35,14 @@ class Sample(unittest.TestCase):
     @kit.live.live("T-42", "O")
     def test_owner(self):
         pass
+
+    @kit.live.live("T-68", "L")
+    def test_live_part(self):
+        pass
+
+    @kit.live.live("T-68", "H")
+    def test_host_part(self):
+        pass
 """
 
 
@@ -75,7 +83,7 @@ class RunnerTest(unittest.TestCase):
         """Without --live, live tests do not run and nothing is recorded."""
         code, out = self.main()
         self.assertEqual(code, 0, out)
-        self.assertIn("skipped=3", out)
+        self.assertIn("skipped=5", out)
         self.assertEqual(self.lines(), [])
 
     def test_live_test_is_recorded(self) -> None:
@@ -102,6 +110,15 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.lines(), [])
         self.assertEqual(self.main("--live", "T-42", tty=True)[0], 0)
         self.assertEqual(self.lines()[0]["kind"], "O")
+
+    def test_one_kind_of_a_test(self) -> None:
+        """--kind runs one part, so its live part needs no terminal."""
+        self.assertEqual(self.main("--live", "T-68")[0], 2)
+        self.assertEqual(self.main("--live", "T-68", "--kind", "L")[0], 0)
+        self.assertEqual([x["kind"] for x in self.lines()], ["L"])
+        self.assertEqual(self.main("--live", "T-68", "--kind", "H")[0], 2)
+        self.assertEqual(self.main("--live", "T-13", "--kind", "H")[0], 1)
+        self.assertEqual(len(self.lines()), 1)
 
     def test_only_one_unit(self) -> None:
         """--only runs the tests of one unit."""

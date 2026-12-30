@@ -4,6 +4,7 @@
     python3 tests/run.py              every test of kind A
     python3 tests/run.py --only C7    the tests of one unit
     python3 tests/run.py --live T-13  one live test; its result is recorded
+    ... --live T-68 --kind L          only that kind of it
 
 Exit codes: 0 passed, 1 a test failed or none ran, 2 wrong use.
 """
@@ -153,6 +154,9 @@ def main(
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--only", metavar="UNIT", help="the tests of one unit")
     group.add_argument("--live", metavar="TEST", help="one live test, such as T-13")
+    parser.add_argument(
+        "--kind", choices=("L", "O", "H"), help="only this kind of the live test"
+    )
     args = parser.parse_args(argv)
     if args.only is not None and args.only not in units:
         print(f"unit {args.only} does not exist", file=out)
@@ -160,7 +164,11 @@ def main(
     suite = _discover(test_dir, units[args.only] if args.only else None)
     if args.live:
         cases = [
-            c for c in _cases(suite) if (_live_mark(c) or ("", ""))[0] == args.live
+            c
+            for c in _cases(suite)
+            if (mark := _live_mark(c))
+            and mark[0] == args.live
+            and args.kind in (None, mark[1])
         ]
         if not cases:
             print(f"there is no live test {args.live}; not run", file=out)
