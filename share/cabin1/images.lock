@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "images": {
+    "shell": {
+      "reference": "dhi.io/sbx-templates:shell",
+      "digest": "sha256:624481887ca79c7a461b0b68e258733253ca4a9a9eeac7bcc0534ad04f977bdd"
+    }
+  }
+}

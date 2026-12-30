@@ -1,0 +1,15 @@
+{
+  "allowed": [],
+  "blocked": [
+    {
+      "sandbox_id": "trial-b1",
+      "host": "example.com:443",
+      "proxy_type": "forward",
+      "rule": "denied: rule \"local:34d63959-7008-47b3-85a7-ceea3e0e62e7\" matched op(action=net:connect:tcp, resource=net:domain:example.com:443)",
+      "reason": "Denied by local rule",
+      "count": 1,
+      "first_seen": "2026-12-29T23:32:15.2101Z",
+      "last_seen": "2026-12-29T23:32:15.2101Z"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+info: "shell" now ships as a kit; resolving docker.io/sbx/shell:latest
+error: sandbox 'trial-c-run' already exists; connect to the existing sandbox
+  try: sbx run --name trial-c-run

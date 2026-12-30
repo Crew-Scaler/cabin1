@@ -1,0 +1,31 @@
+{
+  "id": "f9b6c03e-b0f4-4db2-b862-275632ec5a00",
+  "created_at": "2026-12-29T23:19:52Z",
+  "name": "trial-a1",
+  "agent": "shell",
+  "kits": [
+    "docker.io/sbx/shell@sha256:6ec4ffcc8b15d7d653211767be2e8766011882f07ce01d3b8f351f379ee1b898"
+  ],
+  "state": "running",
+  "created_version": "v0.57.0",
+  "uptime": "8s",
+  "image": "sandbox-kit-assembled:ad4c07ac1e49575a",
+  "image_digest": "sha256:624481887ca79c7a461b0b68e258733253ca4a9a9eeac7bcc0534ad04f977bdd",
+  "cpus": 2,
+  "memory": "4g",
+  "network": "trial-a1",
+  "network_policy": {
+    "scope": "sandbox"
+  },
+  "proxy": "127.0.0.1:3128",
+  "mcp_gateway": true,
+  "mcp_mode": "static",
+  "mcp_servers": [],
+  "runtime_mounts": [],
+  "sessions": 0,
+  "daemon_version": "v0.57.0",
+  "daemon_uptime": "5h",
+  "host_mounts": [],
+  "working_dir": "",
+  "effective_working_dir": "/home/agent/workspace"
+}

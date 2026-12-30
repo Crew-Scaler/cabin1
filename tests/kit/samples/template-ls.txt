@@ -1,0 +1,2 @@
+REPOSITORY                                TAG                DIGEST                                                                    IMAGE ID                                                                  FLAVOR   CREATED
+dhi.io/sbx-templates                      shell              sha256:624481887ca79c7a461b0b68e258733253ca4a9a9eeac7bcc0534ad04f977bdd   sha256:624481887ca79c7a461b0b68e258733253ca4a9a9eeac7bcc0534ad04f977bdd   shell    1mo
