@@ -436,7 +436,8 @@ def require_ready(ctx: contract.Context, project: str | None) -> None:
 
     Findings that do not block are added to the warnings.
     """
-    _require_version()
+    if ctx.command.flag != "--update-sbx":  # it has to run with a too old sbx
+        _require_version()
     found = global_findings(ctx) + module_findings(ctx)
     if project is not None:
         found += project_findings(ctx, state.load_project(project, ctx.warnings))

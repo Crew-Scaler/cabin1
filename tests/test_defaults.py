@@ -6,6 +6,7 @@ small fakes.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import unittest
@@ -531,6 +532,16 @@ class RequireReadyTest(DefaultsCase):
             self.assertEqual(error.next, contract.ASK_OWNER)
             self.assertIn("0.56.0", error.message)
             self.assertIn("0.57.0", error.message)
+
+    def test_old_sbx_can_be_updated(self) -> None:
+        """Only the update skips the version check; blocked checks still apply."""
+        self.project()
+        self.fake.on("version", stdout="sbx version v0.56.0 abc (build 1)\n")
+        command = dataclasses.replace(COMMAND, name="setup", flag="--update-sbx")
+        self.ctx = contract.Context(command, {})
+        defaults.require_ready(self.ctx, "t-1")
+        self.fake.add_rule(None, "example.com:443")
+        self.refused("t-1")
 
     def test_newer_sbx_is_not_refused(self) -> None:
         """Versions compare as numbers; a newer sbx only gets a warning elsewhere."""
