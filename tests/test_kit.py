@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess  # nosec B404  # talks to the replaced sbx
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -772,6 +773,51 @@ class RunnerImportTest(unittest.TestCase):
             cwd=Path(__file__).parent,
         )
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class OwnerHookTest(KitCase):
+    """The owner is shown as present only where nothing real can be touched."""
+
+    def require(self, made: env.Env, **changed: str) -> Any:
+        """Ask for the owner's presence in a child process."""
+        program = "from cabin1 import presence; presence.require('x')"
+        return subprocess.run(  # nosec B603  # this Python, fixed program
+            [sys.executable, "-c", program],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            env={**made.environ(), **changed},
+            timeout=30,
+            check=False,
+        )
+
+    def test_the_real_check_refuses_by_default(self) -> None:
+        """Without the switch a child has no terminal and is refused."""
+        done = self.require(self.make_env())
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("presence was not shown", done.stderr)
+
+    def test_a_test_can_show_the_owner(self) -> None:
+        """With the switch the check passes."""
+        made = self.make_env()
+        made.owner_present = True
+        done = self.require(made)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_not_with_another_state_folder(self) -> None:
+        """The switch must never work on the owner's own state."""
+        made = self.make_env()
+        made.owner_present = True
+        with tempfile.TemporaryDirectory() as other:
+            done = self.require(made, CABIN1_TEST_STATE=other)
+        self.assertEqual(done.returncode, 97, done.stderr)
+
+    def test_not_in_a_live_test(self) -> None:
+        """With the real sbx allowed, the owner has to be there."""
+        made = self.make_env()
+        made.owner_present = True
+        done = self.require(made, CABIN1_TEST_LIVE="1")
+        self.assertEqual(done.returncode, 97, done.stderr)
 
 
 if __name__ == "__main__":

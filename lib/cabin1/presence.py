@@ -47,7 +47,7 @@ _MOST = 4096
 
 def key_file() -> Path:
     """Return the key handle of the approval key."""
-    return contract.paths().root / "approval-key"
+    return contract.paths().approval_key
 
 
 def terminal() -> bool:

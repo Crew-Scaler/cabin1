@@ -14,10 +14,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from kit import guard
+from kit import REPO, guard
 from kit.clock import OffsetClock
 
-from cabin1 import contract, worker
+from cabin1 import contract, presence, worker
 
 # Stands in for caffeinate: it takes any arguments and ends at once, so that no
 # test keeps the host awake or leaves a process behind.
@@ -60,6 +60,18 @@ def _track_children() -> None:
     setattr(subprocess.Popen, "__init__", init)
 
 
+def _show_owner(state: Path) -> None:
+    """Let the presence check pass, only where nothing real can be touched.
+
+    The state has to be a test state and the real sbx has to stay out of reach,
+    so that this file cannot be used to get past the check.
+    """
+    tests = REPO / ".cabin1-local" / "test-state"
+    if os.environ.get("CABIN1_TEST_LIVE") or not state.resolve().is_relative_to(tests):
+        raise RuntimeError("test kit: the owner can only be shown in a test state")
+    setattr(presence, "require", lambda action: None)
+
+
 def install() -> None:
     """Apply the hooks that the environment asks for."""
     state = Path(os.environ["CABIN1_TEST_STATE"])
@@ -68,6 +80,8 @@ def install() -> None:
     _record(os.getpid())
     _track_children()
     contract.state_root = lambda: state
+    if os.environ.get("CABIN1_TEST_OWNER") == "present":
+        _show_owner(state)
     contract.CLOCK = OffsetClock(Path(os.environ["CABIN1_TEST_CLOCK"]))
     worker.CAFFEINATE = _CAFFEINATE
     declared = contract.Context.step

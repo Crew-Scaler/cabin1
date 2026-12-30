@@ -17,6 +17,7 @@ Owner configuration is ``config.json`` in the state folder:
 ``{"format": 1, "limits": {name: value}, "keep_awake": bool}``. Both keys may
 be left out. The limits can only tighten the shipped ones. ``keep_awake`` is
 true by default; false means that a worker does not start ``caffeinate``.
+``"excluded": [folder names]`` replaces the shipped excluded folders (D1).
 """
 
 # One file on purpose: unit C0 owns this module only, and every unit reads it.
@@ -329,6 +330,11 @@ class StatePaths:
     def config(self) -> Path:
         """Owner configuration."""
         return self.root / "config.json"
+
+    @property
+    def approval_key(self) -> Path:
+        """Handle of the owner's approval key, ``.pub`` beside it (D1)."""
+        return self.root / "approval-key"
 
     @property
     def install_record(self) -> Path:

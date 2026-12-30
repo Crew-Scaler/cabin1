@@ -155,6 +155,8 @@ class Env:
         self.killed = self.root / "killed"
         self.pids = self.root / "pids"
         self.processes: list[processes.Running] = []
+        # Lets the presence check pass in cabin1 processes (not in live tests).
+        self.owner_present = False
         self._pauses = 0
 
     def environ(
@@ -186,6 +188,7 @@ class Env:
             "CABIN1_TEST_PAUSE": pause_at,
             "CABIN1_TEST_PAUSE_DIR": pause_dir,
             "CABIN1_TEST_LIVE": "1" if self.live else "",
+            "CABIN1_TEST_OWNER": "present" if self.owner_present else "",
         }
 
     def command_line(self, argv: tuple[str, ...]) -> list[str]:
