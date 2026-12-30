@@ -365,9 +365,14 @@ def _listed(name: str, box: dict[str, Any]) -> dict[str, Any]:
 def _inspected(name: str, box: dict[str, Any]) -> dict[str, Any]:
     seen: dict[str, Any] = json.loads(_sample("inspect-running.json"))
     # No sample shows that ``inspect`` reports the environment, so it does not.
-    hidden = ("status", "ports", "env")
+    hidden = ("status", "ports", "env", "cold")
     seen.update({k: v for k, v in box.items() if k not in hidden})
     seen.update(name=name, state=box["status"], network=name)
+    # "cold": not started yet, so sbx has no MCP gateway for it (also assumed
+    # after a daemon restart).
+    if box.get("cold") and box["status"] == "stopped":
+        seen["mcp_gateway"] = False
+        del seen["mcp_mode"], seen["mcp_servers"]
     if _ports(box):
         seen["ports"] = _ports(box)
     return seen
@@ -481,6 +486,7 @@ def _exec(
     before = ""
     if state["sandboxes"][name]["status"] != "running":
         state["sandboxes"][name]["status"] = "running"
+        state["sandboxes"][name].pop("cold", None)
         before = _sample("exec-started.stderr").replace("trial-c-run", name)
     if "no-such-command" in inner:
         return (127, "", _sample("err-nocmd.txt")), before

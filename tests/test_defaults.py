@@ -246,6 +246,35 @@ class SandboxTest(DefaultsCase):
                 self.project(**change)
                 self.only(check)
 
+    def test_not_started_yet(self) -> None:
+        """No MCP gateway yet, so there is no MCP state to judge (T-07)."""
+        self.project(status="stopped", cold=True)
+        self.assertEqual(defaults.sandbox_findings(self.ctx, NAME), [])
+
+    def test_unreadable_mcp_state_blocks_otherwise(self) -> None:
+        """What cannot be seen fails, apart from a stopped one without gateway."""
+        changes: tuple[dict[str, Any], ...] = (
+            {"mcp_servers": None},
+            {"status": "stopped", "mcp_servers": None},
+            {"mcp_gateway": False, "mcp_servers": None},
+            {"status": "stopped", "mcp_gateway": False, "mcp_servers": ["sample"]},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                self.records.clear()
+                for name in list(self.fake.sandboxes()):
+                    self.fake.remove_sandbox(name)
+                self.project(**change)
+                self.only("mcp-server")
+
+    def test_the_mcp_finding_says_what_sbx_reported(self) -> None:
+        """So that a refusal can be understood without the sandbox at hand."""
+        self.project(status="stopped", mcp_servers=None)
+        found = defaults.sandbox_findings(self.ctx, NAME)
+        self.assertIn("state stopped", found[0].message)
+        self.assertIn("mcp_gateway True", found[0].message)
+        self.assertIn("mcp_servers None", found[0].message)
+
     def test_without_a_record_the_limits_apply(self) -> None:
         """A test sandbox is compared with the configured limits."""
         name = "cabin1-t-1.test-ab12"

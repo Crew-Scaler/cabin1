@@ -595,6 +595,21 @@ class StoppedSandboxTest(Host):
         self.assertEqual(len(self.commands()), 1)
         self.assertEqual(self.stops(), 0)
 
+    def test_one_not_started_since_a_daemon_restart(self) -> None:
+        """sbx inspect then has no MCP state; the start brings it (T-07)."""
+        self.env.fake.set_sandbox(SANDBOX, cold=True)
+        self.exec("make")
+        self.assertEqual(len(self.commands()), 1)
+        self.assertEqual(self.stops(), 0)
+
+    def test_an_mcp_server_seen_after_the_start(self) -> None:
+        """What could not be seen while it was stopped is refused then."""
+        self.env.fake.set_sandbox(SANDBOX, cold=True, mcp_servers=["sample"])
+        data = self.run_cabin1("exec", "--project", PROJECT, "--", "make", code=8)
+        self.assertEqual([f["check"] for f in data["findings"]], ["mcp-server"])
+        self.assertEqual(self.commands(), [])
+        self.assertEqual((self.stops(), self.status()), (1, "stopped"))
+
 
 class PendingStopTest(Host):
     """The functions that other units use."""

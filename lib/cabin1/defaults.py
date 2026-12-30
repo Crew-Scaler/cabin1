@@ -132,6 +132,20 @@ def global_findings(ctx: contract.Context) -> list[contract.Finding]:
     return found + _leftovers(ctx, client)
 
 
+def _no_gateway_yet(seen: Mapping[str, Any]) -> bool:
+    """Tell whether sbx cannot say anything about MCP until the sandbox starts.
+
+    ``inspect`` then reports no gateway and leaves ``mcp_servers`` out: seen with
+    sbx 0.57.0 before a first start, and T-07 met it after a daemon restart.
+    ``recovery.start_checked`` looks again once the sandbox runs.
+    """
+    return (
+        seen.get("state") == "stopped"
+        and seen.get("mcp_gateway") is False
+        and "mcp_servers" not in seen
+    )
+
+
 def _surface(
     client: sbx.Sbx, name: str, seen: Mapping[str, Any]
 ) -> list[contract.Finding]:
@@ -146,10 +160,16 @@ def _surface(
         found.append(
             _finding("published-port", f"Sandbox {name} has a published port.", name)
         )
-    if seen.get("mcp_servers") != []:
-        found.append(
-            _finding("mcp-server", f"Sandbox {name} may have an MCP server.", name)
+    if seen.get("mcp_servers") != [] and not _no_gateway_yet(seen):
+        servers = seen.get("mcp_servers", "not reported")
+        if isinstance(servers, list):
+            servers = f"{len(servers)} listed"
+        reported = (
+            f"state {seen.get('state')}, mcp_gateway {seen.get('mcp_gateway')}, "
+            f"mcp_servers {servers}"
         )
+        message = f"Sandbox {name} may have an MCP server (sbx inspect: {reported})."
+        found.append(_finding("mcp-server", message, name))
     return found
 
 
