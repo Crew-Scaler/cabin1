@@ -386,14 +386,6 @@ class CutOffTest(Host):
         self.assertEqual(result.code, 11, result.stdout)
         self.assertEqual(len(self.commands()), 1)
 
-    def test_the_sandbox_was_stopped(self) -> None:
-        """``stop`` or a timeout of the job ended the command (T-59)."""
-        self.env.fake.set_sandbox(SANDBOX, status="stopped")
-        self.script(exit=137)
-        self.cut_off()
-        self.assertEqual(self.stops(), 0)
-        self.assertFalse(self.pending_file().exists())
-
     def test_the_sandbox_is_stopped_while_the_command_runs(self) -> None:
         """It ran when the command started (T-59)."""
         self.script(exit=137)

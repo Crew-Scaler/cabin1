@@ -665,7 +665,9 @@ class WorkerRunTest(unittest.TestCase):
 
     def test_run_then_job(self) -> None:
         """The job ends in the background; output and status are recorded."""
-        self.env.fake.on("exec", stdout="built\n", stderr="note\n")
+        # The line that sbx prints when it has to start the sandbox itself.
+        started = f"  \u2713 sandbox {SANDBOX} \u2014 started\n"
+        self.env.fake.on("exec", stdout="built\n", stderr=f"{started}note\n")
         data = self.run_job()
         self.assertEqual(data["exit_code"], 0, data)
         self.assertIsNotNone(data["job"]["deadline"])
