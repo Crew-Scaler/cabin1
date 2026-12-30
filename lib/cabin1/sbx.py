@@ -1,4 +1,4 @@
-"""All ``sbx`` calls (unit C3).
+"""All ``sbx`` calls (unit C3); ``cabin1.sbxrun`` runs each one.
 
 Every call gets ``--no-input``, a clean environment, no inherited descriptor
 other than its standard streams, and a time limit that sends SIGTERM and, after
@@ -14,31 +14,19 @@ happened. A command of the user is never run a second time.
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
-import pwd
 import re
-import selectors
-import shutil
-import subprocess  # nosec B404  # sbx with fixed arguments, never a shell
-import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+import subprocess  # nosec B404  # only the type of a started sbx and its timeout
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import IO, Any, BinaryIO, Protocol, TypeVar
+from typing import Any, BinaryIO, Protocol, TypeVar
 
-from cabin1 import contract
+from cabin1 import contract, sbxrun
 
 _T = TypeVar("_T")
 
-_SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
-_CHUNK = 64 * 1024
 # The limit for answers that are parsed; output_bytes is for untrusted output.
 _PARSE_BYTES = 8 * 1024 * 1024
-_POLL_S = 0.02
-# How long output is still read after sbx ended: a daemon that it started may
-# keep the pipes open.
-_DRAIN_S = 0.5
 _STATUS = "cabin1 status --json"
 _SIGNED_OUT = re.compile(
     r"\bsbx login\b|\bnot (?:signed|logged) in\b|\bunauthorized\b"
@@ -53,6 +41,9 @@ _LOST = re.compile(
 _HOST = re.compile(
     r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
 )
+# The environment variables of a new sandbox; a value is printable ASCII.
+_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_VALUE = re.compile(r"[ -~]+")
 
 
 def is_install_name(name: str) -> bool:
@@ -152,260 +143,10 @@ class _Session:
                 self._process.wait()
 
 
-# --- Running the program ----------------------------------------------------
-
-
-class _Keep:
-    """The beginning and the end of a stream of any length."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.head = bytearray()
-        self.tail = bytearray()
-        self.total = 0
-
-    def add(self, data: bytes) -> None:
-        """Add what was read."""
-        self.total += len(data)
-        room = max(0, self.limit // 2 - len(self.head))
-        self.head += data[:room]
-        self.tail += data[room:]
-        excess = len(self.tail) - (self.limit - self.limit // 2)
-        if excess > 0:
-            del self.tail[:excess]
-
-    @property
-    def cut(self) -> bool:
-        """Whether something was left out."""
-        return self.total > self.limit
-
-    def value(self) -> bytes:
-        """Return what was kept, with a note in place of what was cut."""
-        note = b""
-        if self.cut:
-            note = f"\n[... {self.total - self.limit} bytes cut ...]\n".encode()
-        return bytes(self.head) + note + bytes(self.tail)
-
-
-@dataclass(frozen=True)
-class _Outcome:
-    """The end of one ``sbx`` process."""
-
-    code: int
-    stdout: bytes
-    stderr: bytes
-    timed_out: bool
-    truncated: bool
-
-    @property
-    def ok(self) -> bool:
-        """Whether it ended well and in time."""
-        return self.code == 0 and not self.timed_out
-
-    @property
-    def errors(self) -> str:
-        """What was written to stderr."""
-        return self.stderr.decode("utf-8", "replace")
-
-    def missing(self, name: str) -> bool:
-        """Whether sbx said that this sandbox does not exist."""
-        return self.code != 0 and f"sandbox '{name}' not found" in self.errors
-
-
-def _descriptor(stream: IO[bytes]) -> int | None:
-    try:
-        return stream.fileno()
-    except (AttributeError, OSError):
-        return None
-
-
-def _input(stdin: bytes | BinaryIO | None) -> tuple[int, Iterator[bytes]]:
-    """Return what the process gets as stdin and what has to be written to it."""
-    if stdin is None:
-        return subprocess.DEVNULL, iter(())
-    if isinstance(stdin, bytes):
-        return subprocess.PIPE, iter((stdin,))
-    number = _descriptor(stdin)
-    if number is None:
-        return subprocess.PIPE, iter(lambda: stdin.read(_CHUNK), b"")
-    with contextlib.suppress(OSError):
-        if stdin.seekable():
-            # A buffered file may have read ahead of its position.
-            os.lseek(number, stdin.tell(), os.SEEK_SET)
-    return number, iter(())
-
-
-class _Pipes:
-    """Feed and read the pipes of a process without blocking."""
-
-    def __init__(self, ready: selectors.BaseSelector, source: Iterator[bytes]) -> None:
-        self.ready = ready
-        self.source = source
-        self.pending = memoryview(b"")
-
-    def read_from(self, pipe: IO[bytes], sink: Callable[[bytes], object]) -> None:
-        """Pass what arrives on a pipe to ``sink``."""
-        os.set_blocking(pipe.fileno(), False)
-        self.ready.register(pipe, selectors.EVENT_READ, sink)
-
-    def write_to(self, pipe: IO[bytes]) -> None:
-        """Write the source to a pipe, then close it."""
-        os.set_blocking(pipe.fileno(), False)
-        self.ready.register(pipe, selectors.EVENT_WRITE, None)
-
-    def turn(self) -> None:
-        """Wait a moment and move what can be moved."""
-        if not self.ready.get_map():
-            time.sleep(_POLL_S)
-            return
-        for key, _ in self.ready.select(_POLL_S):
-            pipe: Any = key.fileobj
-            if key.data is None:
-                self._write(pipe)
-                continue
-            data = os.read(key.fd, _CHUNK)
-            if data:
-                key.data(data)
-            else:
-                self.ready.unregister(pipe)
-
-    def _write(self, pipe: IO[bytes]) -> None:
-        if not self.pending:
-            self.pending = memoryview(next(self.source, b""))
-        if self.pending:
-            try:
-                sent = os.write(pipe.fileno(), self.pending[:_CHUNK])
-            except BlockingIOError:
-                return
-            except BrokenPipeError:
-                pass  # the command did not read all of it
-            else:
-                self.pending = self.pending[sent:]
-                return
-        self.ready.unregister(pipe)
-        pipe.close()
-
-
-def _follow(
-    process: subprocess.Popen[bytes], pipes: _Pipes, limit_s: float, kill_after_s: int
-) -> bool:
-    """Run a process to its end within the limit; True if the limit ended it."""
-    deadline = contract.Deadline.after(limit_s)
-    kill_at: contract.Deadline | None = None
-    drained: contract.Deadline | None = None
-    while True:
-        if process.poll() is None:
-            if kill_at is None:
-                if deadline.expired():
-                    process.terminate()
-                    kill_at = contract.Deadline.after(kill_after_s)
-            elif kill_at.expired():
-                process.kill()
-        elif drained is None:
-            drained = contract.Deadline.after(_DRAIN_S)
-        if drained and (not pipes.ready.get_map() or drained.expired()):
-            return kill_at is not None
-        pipes.turn()
-
-
-def _communicate(
-    process: subprocess.Popen[bytes],
-    source: Iterator[bytes],
-    sinks: Sequence[Callable[[bytes], object]],
-    limit_s: float,
-    kill_after_s: int,
-) -> bool:
-    """Feed and read a process to its end; True if the limit ended it.
-
-    ``sinks`` take what arrives on the pipes of stdout and stderr.
-    """
-    with process, selectors.DefaultSelector() as ready:
-        pipes = _Pipes(ready, source)
-        try:
-            if process.stdin:
-                pipes.write_to(process.stdin)
-            for pipe, sink in zip((process.stdout, process.stderr), sinks):
-                if pipe:
-                    pipes.read_from(pipe, sink)
-            return _follow(process, pipes, limit_s, kill_after_s)
-        finally:
-            if process.poll() is None:
-                process.kill()
-
-
-def _program() -> str:
-    """Find sbx in the absolute folders of PATH."""
-    folders = os.environ.get("PATH", "").split(os.pathsep)
-    path = os.pathsep.join(f for f in folders if os.path.isabs(f))
-    found = shutil.which("sbx", path=path)
-    if found is None:
-        raise contract.CabinError(
-            contract.Exit.PREREQUISITE,
-            "sbx is not installed or not on PATH.",
-            next="cabin1 setup --json",
-        )
-    return found
-
-
-def _environment(program: str, extra: Mapping[str, str]) -> dict[str, str]:
-    """Return the minimal environment of an sbx call (design section 9)."""
-    user = pwd.getpwuid(os.getuid())
-    environment = {
-        "HOME": user.pw_dir,
-        "USER": user.pw_name,
-        "LOGNAME": user.pw_name,
-        "PATH": f"{os.path.dirname(program)}:{_SYSTEM_PATH}",
-        "LANG": "en_US.UTF-8",
-        **extra,
-    }
-    if "TMPDIR" in os.environ:
-        environment["TMPDIR"] = os.environ["TMPDIR"]
-    return environment
-
-
-def _popen(
-    args: Sequence[str],
-    stdin: int,
-    stdout: int,
-    stderr: int,
-    extra: Mapping[str, str],
-) -> subprocess.Popen[bytes]:
-    """Start sbx with these descriptors, or pipes, and nothing else open."""
-    program = _program()
-    try:
-        return subprocess.Popen(  # nosec B603  # sbx, checked arguments
-            [program, *args],
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-            env=_environment(program, extra),
-            cwd="/",
-        )
-    except OSError as error:
-        raise contract.CabinError(
-            contract.Exit.PREREQUISITE,
-            f"sbx could not be started: {error.strerror}.",
-            next="cabin1 setup --json",
-        ) from error
-
-
-def _output(
-    stream: BinaryIO | None, keep: _Keep
-) -> tuple[int, Callable[[bytes], object]]:
-    """Return what the process gets as stdout and what takes what a pipe gives."""
-    if stream is None:
-        return subprocess.PIPE, keep.add
-    number = _descriptor(stream)
-    if number is None:
-        return subprocess.PIPE, stream.write
-    stream.flush()
-    return number, keep.add  # there is no pipe, so nothing arrives
-
-
 # --- Errors and checks ------------------------------------------------------
 
 
-def _refuse_signed_out(outcome: _Outcome) -> None:
+def _refuse_signed_out(outcome: sbxrun.Outcome) -> None:
     """Raise 3 if repeating cannot help because sbx is not signed in."""
     if outcome.code and not outcome.timed_out and _SIGNED_OUT.search(outcome.errors):
         raise contract.CabinError(
@@ -439,6 +180,20 @@ def _word(value: str) -> None:
     """Refuse an argument that sbx would read as a flag."""
     if not value or value.startswith("-"):
         raise ValueError(f"unsafe argument: {value!r}")
+
+
+def _env_words(environment: Mapping[str, str]) -> list[str]:
+    """Return ``--env KEY=VALUE`` for each variable of a new sandbox.
+
+    sbx takes the value of a bare KEY from the environment of the host, so every
+    word has its own value; the name cannot hold the ``=`` that splits them.
+    """
+    words: list[str] = []
+    for name, value in environment.items():
+        if not _VARIABLE.fullmatch(name) or not _VALUE.fullmatch(value):
+            raise ValueError(f"unsafe environment variable: {name!r}")
+        words += ["--env", f"{name}={value}"]
+    return words
 
 
 def _exec_words(name: str, argv: Sequence[str], interactive: bool) -> list[str]:
@@ -542,20 +297,20 @@ class Sbx:
         stdout: BinaryIO | None = None,
         keep: int = _PARSE_BYTES,
         extra: Mapping[str, str] | None = None,
-    ) -> _Outcome:
+    ) -> sbxrun.Outcome:
         """Run sbx once."""
-        child_in, source = _input(stdin)
-        out, errors = _Keep(keep), _Keep(keep)
-        child_out, sink = _output(stdout, out)
-        process = _popen(args, child_in, child_out, subprocess.PIPE, extra or {})
-        timed_out = _communicate(
+        child_in, source = sbxrun.feed(stdin)
+        out, errors = sbxrun.Keep(keep), sbxrun.Keep(keep)
+        child_out, sink = sbxrun.output(stdout, out)
+        process = sbxrun.popen(args, child_in, child_out, subprocess.PIPE, extra or {})
+        timed_out = sbxrun.communicate(
             process,
             source,
             (sink, errors.add),
             timeout_s,
             self.limits.sbx_kill_after_s,
         )
-        return _Outcome(
+        return sbxrun.Outcome(
             process.returncode,
             out.value(),
             errors.value(),
@@ -814,7 +569,7 @@ class Sbx:
         ``stderr`` also gets the message of sbx that it started the sandbox, and
         ``wait`` returns the status of sbx unchanged, 125 included.
         """
-        process = _popen(
+        process = sbxrun.popen(
             _exec_words(name, argv, stdin is not None),
             subprocess.DEVNULL if stdin is None else stdin.fileno(),
             stdout.fileno(),
@@ -843,12 +598,14 @@ class Sbx:
         memory_gib: int,
         disk_gib: int,
         own_deny: bool = True,
+        environment: Mapping[str, str] | None = None,
     ) -> None:
         """Create a hardened sandbox without workspace and with its deny rule.
 
         Only an install sandbox may set ``own_deny`` to False, because a deny
         rule would beat its registry allow rules (design section 8). The caller
-        has made sure that the name is free.
+        has made sure that the name is free. ``environment`` is set inside the
+        sandbox; none of it is read from the environment of the host.
         """
         _own(name)
         _word(image)
@@ -858,7 +615,8 @@ class Sbx:
         if own_deny:
             args += ["--deny-network", "**"]
         args += ["--cpus", str(int(cpus)), "--memory", f"{int(memory_gib)}g"]
-        args += ["--skills", "off", "--static-mcp", "none", "--no-input"]
+        args += ["--skills", "off", "--static-mcp", "none"]
+        args += [*_env_words(environment or {}), "--no-input"]
         size = {"DOCKER_SANDBOXES_ROOT_SIZE": f"{int(disk_gib)}g"}
         for attempt in range(1, self.limits.sbx_attempts + 1):
             outcome = self._call(

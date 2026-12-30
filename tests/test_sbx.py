@@ -489,6 +489,42 @@ class CreateTest(SbxCase):
                 self.create(client, name, own_deny=False)
         self.assertEqual(len(self.fake.calls()), 1)
 
+    def test_environment(self) -> None:
+        """Each variable is its own ``--env KEY=VALUE``, never a bare KEY."""
+        wanted = {"B_2": "a=b c", "_a": ":all:"}
+        with mock.patch.dict(os.environ, {"B_2": "host", "_a": "host"}):
+            self.create(self.client(), environment=wanted)
+        (call,) = self.fake.calls()
+        self.assertEqual(
+            call["argv"][-5:],
+            ["--env", "B_2=a=b c", "--env", "_a=:all:", "--no-input"],
+        )
+        self.assertEqual(self.fake.sandboxes()[NAME]["env"], wanted)
+        # They are for the sandbox, not for the sbx process on the host.
+        self.assertEqual(set(wanted) & set(call["env"]), set())
+
+    def test_environment_that_reads_as_something_else(self) -> None:
+        """A bare KEY would take the value of the host, so nothing odd passes."""
+        client = self.client()
+        for name, value in (
+            ("", "x"),
+            ("A=B", "x"),
+            ("-A", "x"),
+            ("1A", "x"),
+            ("A B", "x"),
+            ("A\n", "x"),
+            ("\u00c4", "x"),
+            ("A", ""),
+            ("A", "x\ny"),
+            ("A", "x\n"),
+            ("A", "x\x00"),
+            ("A", "\x1b[2J"),
+        ):
+            with self.subTest(name=name, value=value):
+                with self.assertRaises(ValueError):
+                    self.create(client, environment={"OK": "1", name: value})
+        self.assertEqual(self.fake.calls(), [])
+
     def test_name_clash(self) -> None:
         """An existing sandbox gives 5 and is not changed."""
         self.fake.add_sandbox(NAME)

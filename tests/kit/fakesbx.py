@@ -72,7 +72,10 @@ def _parse(argv: Sequence[str]) -> tuple[list[str], dict[str, str], list[str]]:
             if not value:
                 index += 1
                 value = argv[index] if index < len(argv) else ""
-            flags[name] = value
+            if name in ("-e", "--env"):  # repeatable, so every one is kept
+                flags["--env"] = "\n".join(filter(None, [flags.get("--env"), value]))
+            else:
+                flags[name] = value
         elif item.startswith("-"):
             flags[name] = value
         else:
@@ -100,6 +103,8 @@ def violations(argv: Sequence[str]) -> list[str]:
         found.append("removes all sandboxes")
     if words[:1] == ["create"] and ({"-p", "--publish"} & set(flags)):
         found.append("publishes a port")
+    if any("=" not in item for item in flags.get("--env", "").splitlines()):
+        found.append("takes a variable from the host environment")
     return found
 
 
@@ -131,6 +136,7 @@ def _new_sandbox(status: str = "running", **fields: Any) -> dict[str, Any]:
         "ports": [],
         "host_mounts": [],
         "mcp_servers": [],
+        "env": {},
         **fields,
     }
 
@@ -353,7 +359,9 @@ def _listed(name: str, box: dict[str, Any]) -> dict[str, Any]:
 
 def _inspected(name: str, box: dict[str, Any]) -> dict[str, Any]:
     seen: dict[str, Any] = json.loads(_sample("inspect-running.json"))
-    seen.update({k: v for k, v in box.items() if k not in ("status", "ports")})
+    # No sample shows that ``inspect`` reports the environment, so it does not.
+    hidden = ("status", "ports", "env")
+    seen.update({k: v for k, v in box.items() if k not in hidden})
     seen.update(name=name, state=box["status"], network=name)
     if box["ports"]:
         seen["ports"] = box["ports"]
@@ -387,6 +395,9 @@ def _create(state: dict[str, Any], _w: list[str], flags: dict[str, str]) -> Answ
         fields["cpus"] = int(flags["--cpus"])
     if "--memory" in flags:
         fields["memory"] = flags["--memory"]
+    if "--env" in flags:
+        pairs = flags["--env"].split("\n")
+        fields["env"] = dict(pair.split("=", 1) for pair in pairs)
     state["sandboxes"][name] = _new_sandbox(**fields)
     if flags.get("--deny-network"):
         rule = _rule(name, flags["--deny-network"], "deny", "network")
