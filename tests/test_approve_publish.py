@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import unittest
@@ -16,7 +17,7 @@ from unittest import mock
 from kit import jsoncheck
 from test_approve import check, signature
 from test_candidate import PROJECT
-from test_publish import HOUR, PublishCase
+from test_publish import DAY, HOUR, PublishCase
 
 from cabin1 import approvals, approve, contract, presence
 
@@ -69,6 +70,21 @@ class ApproveThenPublish(PublishCase):
         self.owner_approves()
         self.good()
         self.published_once()
+
+    def test_a_time_changed_on_the_host_extends_nothing(self) -> None:
+        """The times are signed: a later one in the record gives 9 (T-65)."""
+        self.owner_approves()
+        folder = contract.paths().approvals / PROJECT
+        record = folder / f"{self.made.digest}.json"
+        stored = json.loads(record.read_text("utf-8"))
+        stored["start_s"] += DAY
+        stored["finish_s"] += DAY
+        record.write_text(json.dumps(stored), "utf-8")
+        record.with_name(f"{record.name}.prev").unlink(missing_ok=True)
+        self.clock.value += HOUR + 1
+        ran = self.publish()
+        self.assertEqual(ran.code, contract.Exit.APPROVAL, ran.data)
+        self.nothing_published()
 
 
 if __name__ == "__main__":

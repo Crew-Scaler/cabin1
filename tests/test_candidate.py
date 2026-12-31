@@ -24,6 +24,7 @@ from typing import Any, BinaryIO
 from unittest import mock
 
 import kit  # noqa: F401  pylint: disable=unused-import  # lib/ on the path
+from kit import gitrepo
 
 from cabin1 import candidate, contract, copy, manifest, repos, state
 
@@ -119,25 +120,8 @@ class CandidateCase(unittest.TestCase):
 
     def git(self, *args: str, folder: Path | None = None) -> bytes:
         """Run Git in a throwaway repository, without the owner's settings."""
-        env = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(self.root),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            "GIT_AUTHOR_NAME": "a",
-            "GIT_AUTHOR_EMAIL": "a@example.com",
-            "GIT_COMMITTER_NAME": "a",
-            "GIT_COMMITTER_EMAIL": "a@example.com",
-        }
-        done = subprocess.run(  # nosec B603  # fixed program, arguments of tests
-            [GIT, *args],
-            cwd=folder or self.source,
-            env=env,
-            capture_output=True,
-            check=True,
-            timeout=60,
-        )
-        return done.stdout
+        env = gitrepo.environment(self.root)
+        return gitrepo.run(*args, cwd=folder or self.source, env=env)
 
     def make_commit(self) -> str:
         """Commit the base files and a submodule entry."""
@@ -512,6 +496,8 @@ class BlockedTest(CandidateCase):
 
     BLOCKED = (
         ".claude/settings.json",
+        ".codex/config.toml",
+        ".gemini/settings.json",
         ".vscode/tasks.json",
         ".github/workflows/ci.yml",
         ".github/actions/x/action.yml",
@@ -1049,7 +1035,7 @@ class HiddenTest(CandidateCase):
             {
                 "src/app.py": "a\nb = '\u202e'\n\u200b\u200b\n".encode(),
                 "n\u2066ame": b"x\n",
-                "bin.dat": b"\0\n" + "\U000e0041".encode(),
+                "bin.png": b"\0\n" + "\U000e0041".encode(),
             },
             proposal=self.proposal(title="a\u200dtitle", body="x\x1b[2J"),
         )
@@ -1063,7 +1049,7 @@ class HiddenTest(CandidateCase):
                 ("src/app.py", "U+202E"): (1, (2,)),
                 ("src/app.py", "U+200B"): (2, (3,)),
                 ("n\u2066ame", "U+2066"): (1, (0,)),
-                ("bin.dat", "U+E0041"): (1, (2,)),
+                ("bin.png", "U+E0041"): (1, (2,)),
                 ("pull request title", "U+200D"): (1, (1,)),
                 ("pull request text", "U+001B"): (1, (1,)),
             },

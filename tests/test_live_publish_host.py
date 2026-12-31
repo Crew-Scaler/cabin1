@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 import kit.live
-from kit import guard
+from kit import gitrepo, guard
 from kit.env import SYSTEM_PATH, Result
 from kit.live import Lab, live, say
 from test_live_data import run_install, write_files
@@ -249,17 +249,7 @@ def _publish_killed(lab: Lab, project: str, digest: str, step: str) -> None:
 
 def _no_settings(**more: str) -> dict[str, str]:
     """Return an environment of Git without anybody's settings or credentials."""
-    return {
-        "PATH": "/usr/bin:/bin",
-        "HOME": "/var/empty",
-        "LANG": "C",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_TERMINAL_PROMPT": "0",
-        **{f"GIT_{who}_NAME": "a" for who in ("AUTHOR", "COMMITTER")},
-        **{f"GIT_{who}_EMAIL": "a" for who in ("AUTHOR", "COMMITTER")},
-        **more,
-    }
+    return gitrepo.environment(**more)
 
 
 def _git(

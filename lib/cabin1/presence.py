@@ -30,7 +30,7 @@ import re
 import secrets
 import subprocess  # nosec B404  # runs ssh-keygen of macOS only
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 from cabin1 import contract
@@ -76,7 +76,7 @@ def _refused(why: str) -> contract.CabinError:
     )
 
 
-def _environment() -> dict[str, str]:
+def environment() -> dict[str, str]:
     """Return the whole environment of a program; nothing is taken over.
 
     A caller's variables could otherwise choose another provider or helper.
@@ -105,7 +105,7 @@ def _identities(by: str) -> str:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        env=_environment(),
+        env=environment(),
         timeout=TIMEOUT_S,
         check=True,
     )
@@ -184,7 +184,7 @@ def _run(
             input=message,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            env=_environment(),
+            env=environment(),
             pass_fds=pass_fds,
             timeout=TIMEOUT_S,
             check=False,
@@ -195,14 +195,23 @@ def _run(
         raise _refused(f"{TOOL} did not run to its end ({name})") from error
 
 
+def _no_pipe() -> contract.CabinError:
+    return _refused("the signature could not be handed on")
+
+
 @contextlib.contextmanager
-def _pipe(data: bytes) -> Iterator[int]:
-    """Give data as an open pipe, which no other process can change."""
+def pipe(data: bytes, failed: Callable[[], contract.CabinError]) -> Iterator[int]:
+    """Give data as an open pipe, which no other process can change.
+
+    What is checked is then what is read. ``failed`` gives the error if the
+    data does not fit into the pipe.
+    """
     reading, writing = os.pipe()
     try:
         try:
+            os.set_blocking(writing, False)
             if os.write(writing, data) != len(data):
-                raise _refused("the signature could not be handed on")
+                raise failed()
         finally:
             os.close(writing)
         yield reading
@@ -238,7 +247,7 @@ def verify(message: bytes, signature: bytes, namespace: str) -> None:
     wrong = "the signature is not one of the approval key for this"
     if not signature or len(signature) > _MOST:
         raise _refused(wrong)
-    with _pipe(allowed) as keys, _pipe(signature) as signed:
+    with pipe(allowed, _no_pipe) as keys, pipe(signature, _no_pipe) as signed:
         args = ["-Y", "verify", "-f", f"/dev/fd/{keys}", "-I", _SIGNER]
         done = _run(
             [*args, "-n", namespace, "-s", f"/dev/fd/{signed}"],

@@ -22,7 +22,7 @@ import dataclasses
 import json
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -183,3 +183,34 @@ def mark_used(approval: Approval) -> Approval:
     used = dataclasses.replace(found, used_s=int(contract.CLOCK.now()))
     _write(used, signature)
     return used
+
+
+# --- The commands that take a candidate -------------------------------------
+
+
+def hash_command(
+    name: str,
+    handler: contract.Handler,
+    *,
+    lock: contract.Lock,
+    steps: tuple[str, ...],
+    check: Callable[[Mapping[str, Any]], str | None],
+) -> contract.Command:
+    """Describe ``approve`` or ``publish``: the owner names a candidate.
+
+    Both ask for the owner before they say that anything is unknown.
+    """
+    return contract.Command(
+        name=name,
+        handler=handler,
+        lock=lock,
+        steps=steps,
+        options=(
+            contract.Option("--project", contract.Kind.PROJECT, required=True),
+            contract.Option("--hash", required=True),
+        ),
+        example=("--project", "t-1", "--hash", "0" * 64),
+        owner_only=True,
+        needs_sbx=False,
+        check=check,
+    )

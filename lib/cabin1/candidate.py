@@ -77,6 +77,12 @@ _INVISIBLE = frozenset("\u115f\u1160\u3164\uffa0")
 _LINES_SHOWN = 20
 # Git takes a file with a NUL byte this near its start for a binary one.
 _BINARY_LOOK = 8000
+# Endings of files whose content is not text. Only their content is left out of
+# the diff: a NUL byte must not hide a script (design 13, the full diff).
+_BINARY_ENDINGS = (
+    "7z avif bin bmp bz2 class eot gif gz ico jar jpeg jpg mov mp3 mp4 otf pdf "
+    "png tar tif tiff ttf wasm wav webm webp whl woff woff2 xz zip zst"
+).split()
 _HUNK = re.compile(rb"@@ -\S+ \+([0-9]+)(?:,([0-9]+))? @@")
 # The whole environment of Git: nothing of the caller, the owner or the system.
 _ENVIRONMENT = {
@@ -274,35 +280,15 @@ def _new_repository(folder: Path, repo: str, commit: str) -> Path:
     return target
 
 
+def _unread(blob: str) -> contract.CabinError:
+    return _error(contract.Exit.ERROR, f"The object {blob!r} cannot be read.")
+
+
 @contextlib.contextmanager
 def _reader(git_dir: Path) -> Iterator[Callable[[str], bytes]]:
     """Yield a function that returns the content of a blob."""
-    with subprocess.Popen(  # nosec B603  # fixed program and arguments
-        _command(git_dir, ("cat-file", "--batch")),
-        env=_ENVIRONMENT,
-        cwd="/",
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    ) as process:
-        asked, answers = process.stdin, process.stdout
-        if asked is None or answers is None:
-            raise RuntimeError("git cat-file has no pipes")
-
-        def read(blob: str) -> bytes:
-            lost = _error(contract.Exit.ERROR, f"The object {blob!r} cannot be read.")
-            if not re.fullmatch(_OBJECT, blob):
-                raise lost
-            asked.write(f"{blob}\n".encode())
-            asked.flush()
-            header = answers.readline().split()
-            if len(header) != 3 or header[1] != b"blob":
-                raise lost
-            data = answers.read(int(header[2]) + 1)
-            if len(data) != int(header[2]) + 1:
-                raise lost
-            return data[:-1]
-
+    command = _command(git_dir, ("cat-file", "--batch"))
+    with repos.cat_file(command, _ENVIRONMENT, _OBJECT, _unread) as read:
         yield read
 
 
@@ -1061,12 +1047,32 @@ def base_files(repo: str, commit: str) -> Iterator[tuple[str, bytes]]:
                 yield item.path, read(item.blob)
 
 
+def _named_binary(path: str) -> bool:
+    """Tell whether the name of a file says that it is not text."""
+    stem, dot, ending = path.rpartition("/")[2].rpartition(".")
+    return bool(stem and dot) and ending.lower() in _BINARY_ENDINGS
+
+
+def _show_as_text(git_dir: Path) -> None:
+    """Tell Git to take every file for text, but those named as binary."""
+    lines = ["* diff"]
+    for ending in _BINARY_ENDINGS:
+        letters = "".join(
+            f"[{letter}{letter.upper()}]" if letter.isalpha() else letter
+            for letter in ending
+        )
+        lines.append(f"*.{letters} -diff")
+    (git_dir / "info").mkdir(mode=0o700, exist_ok=True)
+    (git_dir / "info" / "attributes").write_text("\n".join(lines) + "\n", "ascii")
+
+
 def diff(candidate: Candidate) -> str:
     """Return the full diff from the base commit, as Git writes it.
 
     A binary file is only named. The text is not safe for a terminal.
     """
     args = ("diff-tree", "-r", "-p", "--no-renames", "--full-index", *_PLAIN)
+    _show_as_text(_git_dir(candidate))
     said = _git(_git_dir(candidate), *args, candidate.commit, candidate.tree)
     return said.decode("utf-8", "replace")
 
@@ -1123,7 +1129,7 @@ def hidden_characters(candidate: Candidate) -> tuple[Hidden, ...]:
         if file.status == "added":
             found.look(file.path, 0, file.path)
         lines = file.content.split(b"\n")
-        controls = b"\0" not in file.content[:_BINARY_LOOK]
+        controls = not _named_binary(file.path)
         for number in file.new_lines:
             line = lines[number - 1].decode("utf-8", "replace").removesuffix("\r")
             if number == 1:

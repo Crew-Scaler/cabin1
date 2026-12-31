@@ -317,18 +317,7 @@ def _check(args: Mapping[str, Any]) -> str | None:
 
 
 COMMANDS = (
-    contract.Command(
-        name="approve",
-        handler=_approve,
-        lock=contract.Lock.NONE,
-        steps=("sign",),
-        options=(
-            contract.Option("--project", contract.Kind.PROJECT, required=True),
-            contract.Option("--hash", required=True),
-        ),
-        example=("--project", "t-1", "--hash", "0" * 64),
-        owner_only=True,  # asks for the owner before it says anything is unknown
-        needs_sbx=False,
-        check=_check,
+    approvals.hash_command(
+        "approve", _approve, lock=contract.Lock.NONE, steps=("sign",), check=_check
     ),
 )

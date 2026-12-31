@@ -19,7 +19,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-import pwd
 import shutil
 import subprocess  # nosec B404  # sc_auth and ssh-keygen of macOS
 import sys
@@ -45,15 +44,7 @@ def _missing(message: str) -> contract.CabinError:
 
 def _run(argv: Sequence[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
     """Run a program of macOS; the owner sees what it says and can answer."""
-    user = pwd.getpwuid(os.getuid())
-    env = {
-        "HOME": user.pw_dir,
-        "USER": user.pw_name,
-        "LOGNAME": user.pw_name,
-        "PATH": "/usr/bin:/bin",
-        "LANG": "en_US.UTF-8",
-        "SSH_SK_PROVIDER": presence.PROVIDER,
-    }
+    env = presence.environment()
     try:
         return subprocess.run(  # nosec B603  # fixed programs and arguments
             list(argv), env=env, timeout=presence.TIMEOUT_S, check=False, **options

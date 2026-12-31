@@ -73,6 +73,11 @@ credential, including a local database address with a password. Replace the valu
 with a placeholder such as `${DB_PASSWORD}` and run `submit` again. There is no
 exception and no override.
 
+**Where the pull request goes.** It targets the branch that you seeded from, or the
+default branch if you seeded a tag or commit. That branch has to hold the seeded
+commit; otherwise `submit` refuses, because the pull request would carry commits
+that the owner is not shown.
+
 **Not published:** CI settings, editor and agent settings, Git hooks and
 submodules. `share/blocked-paths.json` lists them.
 

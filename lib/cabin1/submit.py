@@ -328,6 +328,7 @@ def _target(ctx: contract.Context, seeded: manifest.Manifest, timeout_s: int) ->
                 f"The target branch {name} has moved on since seeding; the pull "
                 "request is still made from the seeded commit."
             )
+        _require_base(seeded, name, timeout_s)
         return name
     if default is None:
         raise contract.CabinError(
@@ -341,7 +342,25 @@ def _target(ctx: contract.Context, seeded: manifest.Manifest, timeout_s: int) ->
         f"There is no branch {seeded.ref} to target; the pull request targets the "
         f"default branch {default}."
     )
+    _require_base(seeded, default, timeout_s)
     return default
+
+
+def _require_base(seeded: manifest.Manifest, branch: str, timeout_s: int) -> None:
+    """Refuse a base commit that the target branch does not hold.
+
+    A pull request brings every commit that its target lacks, and ``approve``
+    shows only what changed since the base commit (design 13).
+    """
+    if repos.on_branch(seeded.repo, seeded.commit, branch, timeout_s):
+        return
+    raise contract.CabinError(
+        contract.Exit.REFUSED,
+        f"The base commit {seeded.commit[:12]} is not on branch {branch}, so the "
+        "pull request would also hold commits that `approve` does not show. Seed "
+        f"the project from {branch}, or have those commits merged first.",
+        next=contract.ASK_OWNER,
+    )
 
 
 def _proposal(args: Mapping[str, Any], commit: str, branch: str) -> candidate.Proposal:
@@ -583,6 +602,8 @@ class _Submit:
         self.base_findings = 0
         self.withheld: set[str] = set()
         self.unconfirmed = False  # ``sbx create`` may still make the sandbox
+        self.exposed = ""  # why the test sandbox was found exposed
+        self.next_look = contract.Deadline.after(self.limits.check_interval_s)
 
     # --- What ends it from outside -----------------------------------------
 
@@ -612,12 +633,16 @@ class _Submit:
 
     @contextlib.contextmanager
     def watched(self) -> Iterator[None]:
-        """Delete the test sandbox at once if the job is ended meanwhile."""
+        """Delete the test sandbox at once if the job ends or it is exposed."""
         over = threading.Event()
 
         def watch() -> None:
             while not over.wait(jobrecords.POLL_S):
-                if self.ended():
+                if self.next_look.expired():
+                    interval = self.limits.check_interval_s
+                    self.next_look = contract.Deadline.after(interval)
+                    self.exposed = self.exposure()
+                if self.exposed or self.ended():
                     with contextlib.suppress(contract.CabinError):
                         self.client.remove(self.box)
                     return
@@ -629,6 +654,23 @@ class _Submit:
         finally:
             over.set()
             thread.join()
+
+    def exposure(self) -> str:
+        """Repeat the exposure check of design 6 on the test sandbox."""
+        try:
+            findings = defaults.exposed(self.ctx, self.box)
+        except contract.CabinError as error:
+            return f"it could not be checked: {error.message}"
+        return " ".join(finding.message for finding in findings)
+
+    def require_unexposed(self) -> None:
+        """Refuse what an exposed test sandbox did."""
+        if self.exposed:
+            raise contract.CabinError(
+                contract.Exit.REFUSED,
+                f"The test sandbox was exposed: {self.exposed}",
+                next=contract.ASK_OWNER,
+            )
 
     def run_inside(
         self, argv: Sequence[str], stdin: BinaryIO | None = None
@@ -642,8 +684,10 @@ class _Submit:
                 )
         except contract.CabinError:
             self.check()  # a deleted sandbox explains it
+            self.require_unexposed()
             raise
         self.check()
+        self.require_unexposed()
         return done
 
     def succeed(self, done: sbx.Completed) -> None:
@@ -787,7 +831,8 @@ class _Submit:
         )
         self.unconfirmed = False
         for finding in defaults.sandbox_findings(self.ctx, self.box):
-            if finding.effect is contract.Effect.BLOCKED:
+            # Also what could be repaired: it is new, and untrusted code runs in it.
+            if finding.effect is not contract.Effect.WARNING:
                 raise contract.CabinError(
                     contract.Exit.REFUSED, finding.message, next=contract.ASK_OWNER
                 )
@@ -900,6 +945,9 @@ class _Submit:
             finally:
                 self.delete_test()
         status = _status(failed, runs)
+        for run in runs:
+            if run["status"] == "not_found" and status != "not_found":
+                self.ctx.warn(f"`{' '.join(run['command'])}` found no tests.")
         if status == "install_failed":
             self.ctx.warn(
                 "The dependencies could not be installed, so the tests did not run: "

@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess  # nosec B404  # builds the repository that is listed
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import kit  # noqa: F401  pylint: disable=unused-import  # lib/ on the path
+from kit import gitrepo
 
 from cabin1 import contract, manifest, state
 
@@ -27,19 +27,7 @@ SEED = contract.SeedInfo(repo="demo", ref="main", commit="c" * 40)
 
 def git(folder: Path, *args: str) -> bytes:
     """Run Git in a throwaway repository, without the owner's settings."""
-    env = {
-        "PATH": "/usr/bin:/bin",
-        "HOME": str(folder),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "a",
-        "GIT_AUTHOR_EMAIL": "a@example.com",
-        "GIT_COMMITTER_NAME": "a",
-        "GIT_COMMITTER_EMAIL": "a@example.com",
-    }
-    done = subprocess.run(  # nosec B603  # fixed program, arguments of the test
-        [GIT, *args], cwd=folder, env=env, capture_output=True, check=True, timeout=60
-    )
-    return done.stdout
+    return gitrepo.run(*args, cwd=folder, env=gitrepo.environment(folder))
 
 
 class StateFolder(unittest.TestCase):

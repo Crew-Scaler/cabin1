@@ -627,6 +627,32 @@ class ExistingRepository(PublishCase):
         self.published_once()
 
 
+class BaseOnTheTarget(PublishCase):
+    """The pull request holds nothing that ``approve`` did not show."""
+
+    def test_the_target_branch_was_rewritten(self) -> None:
+        """Exit code 5 before anything is written."""
+        self.approve()
+        tree = f"{self.made.commit}^{{tree}}"
+        other = self.hub.commit_object("rewritten", tree, [], "someone", False)
+        self.hub.git("update-ref", "refs/heads/main", other)
+        ran = self.publish()
+        self.assertEqual((ran.code, ran.data["changed"]), (5, "no"), ran.data)
+        self.assertIn("is not on branch main", ran.data["message"])
+        self.nothing_published()
+
+    def test_the_target_branch_moved_on(self) -> None:
+        """The base commit is still on it, so it is published."""
+        self.approve()
+        tree = f"{self.made.commit}^{{tree}}"
+        later = self.hub.commit_object(
+            "later", tree, [self.made.commit], "someone", False
+        )
+        self.hub.git("update-ref", "refs/heads/main", later)
+        self.good()
+        self.published_once()
+
+
 class UnprotectedDefaultBranch(PublishCase):
     """Branch protection is optional; publish says when it sees none."""
 

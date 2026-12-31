@@ -32,6 +32,8 @@
     ".tekton/",
     ".gitmodules",
     ".claude/",
+    ".codex/",
+    ".gemini/",
     ".mcp.json",
     ".vscode/",
     ".idea/",

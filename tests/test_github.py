@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from kit import REPO
+from kit import REPO, gitrepo
 
 from cabin1 import contract, github, presence, state
 
@@ -119,23 +119,9 @@ class ScriptedGitHub:
         env: Mapping[str, str] | None = None,
     ) -> bytes:
         """Run Git for the pretended GitHub."""
-        environment = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": "/var/empty",
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_CONFIG_GLOBAL": "/dev/null",
-            **(env or {}),
-        }
         where = [f"--git-dir={self.repo}"] if bare else []
-        done = subprocess.run(  # nosec B603  # fixed program, arguments of tests
-            [GIT, *where, *args],
-            input=stdin,
-            env=environment,
-            capture_output=True,
-            check=True,
-            timeout=60,
-        )
-        return done.stdout
+        environment = gitrepo.environment(**(env or {}))
+        return gitrepo.run(*where, *args, env=environment, stdin=stdin)
 
     def branches(self) -> dict[str, str]:
         """Return the branches and their commits."""
@@ -242,6 +228,29 @@ class ScriptedGitHub:
             found["repositories"] = self.repositories
         return self.reply(201, found)
 
+    def _compare(self, basehead: str) -> github.Reply:
+        """Say how the second commit stands to the first, as GitHub does."""
+        base, head = basehead.split("...")
+        try:
+            base, head = (
+                self.git("rev-parse", "--verify", f"{one}^{{commit}}").decode().strip()
+                for one in (base, head)
+            )
+        except subprocess.CalledProcessError:
+            return self.reply(404, message="Not Found")
+        try:
+            both = self.git("merge-base", "--all", base, head).decode().split()
+        except subprocess.CalledProcessError:  # no common commit
+            both = []
+        status = "diverged"
+        if base == head:
+            status = "identical"
+        elif head in both:
+            status = "behind"
+        elif base in both:
+            status = "ahead"
+        return self.reply(200, {"status": status})
+
     # pylint: disable-next=too-many-return-statements  # one for each path
     def _read(self, rest: str, query: dict[str, str]) -> github.Reply:
         if rest.startswith("rules/branches/"):
@@ -250,6 +259,8 @@ class ScriptedGitHub:
             if self.rules_status != 200:
                 return self.reply(self.rules_status, message="Upgrade the plan")
             return self.reply(200, self.rules)
+        if rest.startswith("compare/"):
+            return self._compare(urllib.parse.unquote(rest.removeprefix("compare/")))
         if rest.startswith("git/ref/heads/"):
             sha = self.branches().get(rest.removeprefix("git/ref/heads/"))
             if sha is None:

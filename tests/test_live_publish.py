@@ -23,7 +23,6 @@ import re
 import shlex
 import shutil
 import signal
-import subprocess  # nosec B404  # Git on an example repository of the test
 import tarfile
 import time
 import unittest
@@ -32,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import kit.live
+from kit import gitrepo
 from kit.live import WAIT_S, Lab, live, say
 from kit.processes import Running
 from test_live_data import (
@@ -94,23 +94,7 @@ BOTH_PROJECT = {
 
 def git(folder: Path, *args: str) -> bytes:
     """Run Git in an example repository, without the owner's settings."""
-    environment = {
-        "PATH": "/usr/bin:/bin",
-        "HOME": "/var/empty",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        **{f"GIT_{who}_NAME": "a" for who in ("AUTHOR", "COMMITTER")},
-        **{f"GIT_{who}_EMAIL": "a" for who in ("AUTHOR", "COMMITTER")},
-    }
-    done = subprocess.run(  # nosec B603  # fixed program, arguments of the test
-        [GIT, *args],
-        cwd=folder,
-        env=environment,
-        capture_output=True,
-        check=True,
-        timeout=60,
-    )
-    return done.stdout
+    return gitrepo.run(*args, cwd=folder)
 
 
 def approve_repository(lab: Lab, name: str, url: str) -> None:

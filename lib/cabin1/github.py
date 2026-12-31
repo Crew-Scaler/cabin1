@@ -26,7 +26,6 @@ import base64
 import contextlib
 import http.client
 import json
-import os
 import re
 import subprocess  # nosec B404  # openssl of macOS with fixed arguments
 import sys
@@ -367,20 +366,8 @@ def _no_signature(why: str) -> contract.CabinError:
     return _error(contract.Exit.APPROVAL, f"The app key did not sign: {why}.")
 
 
-@contextlib.contextmanager
-def _pipe(data: bytes) -> Iterator[int]:
-    """Give data as an open pipe, so that what was checked is what is read."""
-    reading, writing = os.pipe()
-    try:
-        try:
-            os.set_blocking(writing, False)
-            if os.write(writing, data) != len(data):
-                raise _no_signature("its input could not be handed on")
-        finally:
-            os.close(writing)
-        yield reading
-    finally:
-        os.close(reading)
+def _pipe(data: bytes) -> contextlib.AbstractContextManager[int]:
+    return presence.pipe(data, lambda: _no_signature("its input was not handed on"))
 
 
 @contextlib.contextmanager
@@ -448,7 +435,7 @@ def encrypt_key(key: bytes) -> bytes:
         )
     for _ in range(_PASSPHRASE_TRIES):
         print(
-            "cabin1: choose a passphrase for the GitHub App key",
+            "cabin1: choose a long, generated passphrase for the GitHub App key",
             file=sys.stderr,
             flush=True,
         )
@@ -687,6 +674,13 @@ class Repository:
             isinstance(rule, dict) and rule.get("type") == "pull_request"
             for rule in found
         )
+
+    def on_branch(self, commit: str, branch: str) -> bool:
+        """Tell whether a branch, which is there, holds a commit."""
+        basehead = f"{urllib.parse.quote(branch)}...{commit}"
+        path = f"compare/{basehead}?per_page=1"
+        found = self._get(path, "compare the base commit")
+        return _field(found, str, "status") in ("identical", "behind")
 
     def tree_of(self, commit: str) -> str:
         """Return the tree of a commit."""

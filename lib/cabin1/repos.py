@@ -21,7 +21,7 @@ import pwd
 import re
 import shutil
 import subprocess  # nosec B404  # Git with fixed arguments, never a shell
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -353,6 +353,15 @@ def _commit_of(name: str, ref: str, timeout_s: float) -> str | None:
     return None
 
 
+def on_branch(name: str, commit: str, branch: str, timeout_s: float) -> bool:
+    """Tell whether, in the mirror, a branch holds a commit."""
+    head = _commit_of(name, f"refs/heads/{branch}", timeout_s)
+    if head is None:
+        return False
+    args = ("merge-base", "--is-ancestor", commit, head)
+    return _git(_git_dir(name), *args, timeout_s=timeout_s).returncode == 0
+
+
 def fetch(repo: Repo, ref: str | None, timeout_s: float) -> contract.SeedInfo:
     """Fetch a repository into its mirror and say which commit ``ref`` is."""
     lock = contract.paths().locks / f"mirror-{repo.name}.lock"
@@ -402,12 +411,20 @@ def _lost(blob: str) -> contract.CabinError:
 
 
 @contextlib.contextmanager
-def blobs(name: str) -> Iterator[Callable[[str], bytes]]:
-    """Yield a function that returns the content of a blob of the mirror."""
-    args = _command((_git_dir(name), "cat-file", "--batch"))
+def cat_file(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    wanted: str | re.Pattern[str],
+    lost: Callable[[str], contract.CabinError],
+) -> Iterator[Callable[[str], bytes]]:
+    """Run ``git cat-file --batch`` and yield a function that reads a blob.
+
+    ``wanted`` is the form of an object name; ``lost`` gives the error for one
+    that cannot be read.
+    """
     with subprocess.Popen(  # nosec B603  # fixed program and arguments
-        args,
-        env=_environment(),
+        command,
+        env=env,
         cwd="/",
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -418,18 +435,26 @@ def blobs(name: str) -> Iterator[Callable[[str], bytes]]:
             raise RuntimeError("git cat-file has no pipes")
 
         def read(blob: str) -> bytes:
-            if not _HASH.fullmatch(blob):
-                raise _lost(blob)
+            if not re.fullmatch(wanted, blob):
+                raise lost(blob)
             asked.write(f"{blob}\n".encode())
             asked.flush()
             header = answers.readline().split()
             if len(header) != 3 or header[1] != b"blob":
-                raise _lost(blob)
+                raise lost(blob)
             data = answers.read(int(header[2]) + 1)
             if len(data) != int(header[2]) + 1:
-                raise _lost(blob)
+                raise lost(blob)
             return data[:-1]
 
+        yield read
+
+
+@contextlib.contextmanager
+def blobs(name: str) -> Iterator[Callable[[str], bytes]]:
+    """Yield a function that returns the content of a blob of the mirror."""
+    command = _command((_git_dir(name), "cat-file", "--batch"))
+    with cat_file(command, _environment(), _HASH, _lost) as read:
         yield read
 
 

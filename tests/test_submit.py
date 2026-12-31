@@ -125,6 +125,16 @@ def guest_main(data: str, boxes: str, argv: list[str]) -> int:
     """Run as sbx."""
     words, _, inner = fakesbx._parse(argv)  # pylint: disable=protected-access
     command = inner[3:] if inner and inner[0].endswith("timeout") else inner
+    control = guest._control(Path(boxes))  # pylint: disable=protected-access
+    if words[:1] == ["create"] and control.get("create", {}).get("no_deny"):
+        code = guest.guest_main(data, boxes, argv)
+        with fakesbx._state(Path(data)) as held:  # pylint: disable=W0212
+            held["rules"] = [
+                rule
+                for rule in held["rules"]
+                if ".test-" not in str(rule.get("sandbox_id"))
+            ]
+        return code
     if words[:1] != ["exec"] or not command or not _runner(command):
         return guest.guest_main(data, boxes, argv)
     code = fakesbx.main(data, argv)  # records the call and applies faults
@@ -199,7 +209,10 @@ class SubmitCase(unittest.TestCase):
         return source
 
     def make_host(
-        self, files: dict[str, str] | None = None, source: Source | None = None
+        self,
+        files: dict[str, str] | None = None,
+        source: Source | None = None,
+        ref: str | None = None,
     ) -> Host:
         """Return a fresh host with a seeded project."""
         source = source or self.make_source(files or self.FILES)
@@ -207,9 +220,8 @@ class SubmitCase(unittest.TestCase):
         self.addCleanup(host.close)
         host.create()
         register(host.env, source)
-        result = host.env.run(
-            "seed", "--project", PROJECT, "--repo", "demo", timeout=120
-        )
+        seed = ["seed", "--project", PROJECT, "--repo", "demo"]
+        result = host.env.run(*seed, *(["--ref", ref] if ref else []), timeout=120)
         self.assertEqual(result.code, 0, result.stdout + result.stderr)
         host.env.clear_trace()
         return host
@@ -654,6 +666,93 @@ class RunTest(SubmitCase):
         self.assertEqual(host.candidates(), [])
         host.control()
         self.assert_clean(host)
+
+
+class BaseTest(SubmitCase):
+    """The pull request holds nothing that ``approve`` does not show."""
+
+    FILES = PLAIN
+
+    def refused_base(self, host: Host) -> None:
+        """Expect exit code 8 and no candidate."""
+        data = self.submit(host, code=8)
+        self.assertIn("is not on branch main", data["message"])
+        self.assertEqual(host.candidates(), [])
+
+    def test_a_commit_of_an_unmerged_branch(self) -> None:
+        """Its earlier commits would be in the pull request into main."""
+        source = self.make_source(PLAIN)
+        source.git("checkout", "-q", "-b", "wip")
+        source.write("unseen.txt", b"unseen\n")
+        tip = source.commit()
+        source.git("checkout", "-q", "main")
+        self.refused_base(self.make_host(source=source, ref=tip))
+
+    def test_a_branch_that_was_rewritten(self) -> None:
+        """A removed commit would come back with the pull request."""
+        source = self.make_source(PLAIN)
+        source.write("secret-notes.txt", b"removed later\n")
+        source.commit()
+        host = self.make_host(source=source)
+        source.git("reset", "-q", "--hard", "HEAD~1")
+        source.write("other.txt", b"other\n")
+        source.commit()
+        self.refused_base(host)
+
+    def test_an_earlier_commit_of_the_branch(self) -> None:
+        """It is on the branch, so it may be used."""
+        source = self.make_source(PLAIN)
+        first = source.git("rev-parse", "HEAD")
+        source.write("later.txt", b"later\n")
+        source.commit()
+        data = self.submit(self.make_host(source=source, ref=first))
+        self.assertEqual(data["target_branch"], "main")
+
+
+class TestSandboxTest(SubmitCase):
+    """The tests run only in a sandbox that stays offline (design 6)."""
+
+    def test_without_its_deny_rule_it_is_not_used(self) -> None:
+        """Exit code 8, and no test ran."""
+        host = self.make_host()
+        host.control(create={"no_deny": True})
+        data = self.submit(host, code=8)
+        self.assertIn("deny rule", data["message"])
+        self.assertEqual(host.test_runs(), [])
+        self.assertEqual(host.candidates(), [])
+        host.control()
+        self.assert_clean(host)
+
+    def test_exposed_while_the_tests_run(self) -> None:
+        """The test sandbox is deleted and the submit refused."""
+        host = self.make_host()
+        host.control(tests={"wait": True})
+        running = host.env.start(*SUBMIT)
+        host.wait_for((host.boxes / "waiting").exists)
+        (seen,) = host.test_runs()
+        host.env.fake.add_rule(seen["box"], "example.com", "allow")
+        with fakesbx._state(host.env.fake.data) as held:  # pylint: disable=W0212
+            held["rules"] = [
+                rule
+                for rule in held["rules"]
+                if rule.get("sandbox_id") != seen["box"] or rule["decision"] != "deny"
+            ]
+        host.env.clock.advance(61)
+        done = running.finish(timeout=60)
+        data = jsoncheck.check(done.stdout, done.code)
+        self.assertEqual(done.code, 8, data)
+        self.assertIn("exposed", data["message"])
+        self.assertEqual(host.candidates(), [])
+        host.control()
+        self.assert_clean(host)
+
+    def test_python_tests_that_are_not_found(self) -> None:
+        """``npm test`` passing does not hide that no Python test ran."""
+        host = self.make_host({**NPM, "tests/test_app.py": TEST_APP})
+        data = self.submit(host)
+        found = [run["status"] for run in data["tests"]["runs"]]
+        self.assertEqual(found, ["not_found", "passed"], data["tests"])
+        self.assertIn("found no tests", " ".join(data["warnings"]))
 
 
 def _comparable(made: kit_env.Env) -> None:

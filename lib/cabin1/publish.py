@@ -184,9 +184,24 @@ class _Work:
                 f"A pull request from {self.branch} is open that the app did not open."
             )
         pull = max(fitting, key=lambda p: (p.state == "open", p.number), default=None)
-        if head is None and pull is None:
-            self.check_room()
+        if pull is None:
+            self.check_base()
+            if head is None:
+                self.check_room()
         return head, pull
+
+    def check_base(self) -> None:
+        """Give exit code 5 if the target branch does not hold the base commit.
+
+        The pull request would hold commits that the owner was not shown.
+        """
+        target, base = self.approved.proposal.branch, self.approved.commit
+        if self.hub.branch(target) is None or not self.hub.on_branch(base, target):
+            raise _conflict(
+                f"The base commit {base[:12]} is not on branch {target}, so the pull "
+                "request would also hold commits that `approve` did not show. Seed "
+                "the project again and submit."
+            )
 
     def check_room(self) -> None:
         """Give exit code 5 if a branch is in the way of the name of ours."""
@@ -392,18 +407,11 @@ def _check(args: Mapping[str, Any]) -> str | None:
 
 
 COMMANDS = (
-    contract.Command(
-        name="publish",
-        handler=_publish,
+    approvals.hash_command(
+        "publish",
+        _publish,
         lock=contract.Lock.NONE,
         steps=("commit", "branch", "pull"),
-        options=(
-            contract.Option("--project", contract.Kind.PROJECT, required=True),
-            contract.Option("--hash", required=True),
-        ),
-        example=("--project", "t-1", "--hash", "0" * 64),
-        owner_only=True,
-        needs_sbx=False,
         check=_check,
     ),
 )

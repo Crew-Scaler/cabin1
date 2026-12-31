@@ -102,8 +102,9 @@ cabin1 publish --project P --hash HASH    # Touch ID, then the key's passphrase
 ```
 
 `publish` creates a new branch `cabin1/PROJECT/...` and a pull request into the
-branch you seeded from, or the default branch. It never writes to an existing
-branch and never merges. Without branch protection, only cabin1 itself keeps the
+branch you seeded from, or the default branch. The commit you seeded from has to be
+on that branch, so that the pull request holds nothing you were not shown. It never
+writes to an existing branch and never merges. Without branch protection, only cabin1 itself keeps the
 App from writing to your default branch.
 
 **Your CI runs first.** Workflows that run on pushes or pull requests run the
@@ -143,7 +144,7 @@ or end with a hyphen.
 | `status [--project P]` | Shows sandboxes, jobs, disk use and any drift from the safe defaults |
 | `create --project P` | Creates the sandbox of a project, or returns the one it has |
 | `seed --project P --repo NAME [--ref REF]` | Copies an approved repository into the sandbox |
-| `install --project P [--update-lockfile] [--upgrade]` | Installs dependencies from a lockfile |
+| `install --project P [--update-lockfile] [--upgrade NAME]` | Installs dependencies from a lockfile |
 | `exec --project P [--timeout S] -- CMD...` | Runs a command and returns its output and exit code |
 | `run --project P [--timeout S] -- CMD...` | Starts a background job and returns its id |
 | `job --project P (--id J [--wait S] \| --list)` | Shows one job, optionally waiting for it, or lists them |

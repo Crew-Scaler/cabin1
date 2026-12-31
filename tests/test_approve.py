@@ -168,7 +168,7 @@ class ApprovedTest(ApproveCase):
                 "debug.log": b"noise\n",
                 "model.bin": b"weights\n",
                 "added.py": "x = 1  # \u202e tail\n".encode(),
-                "blob.dat": b"\0\1\2",
+                "blob.png": b"\0\1\2",
             },
             drop=("src/old.py",),
             proposal=proposal,
@@ -201,7 +201,7 @@ class ApprovedTest(ApproveCase):
             "status: failed",
             "> FAILED test_x",
             "Credential findings in the base commit: 7",
-            "Binary files /dev/null and b/blob.dat differ",
+            "Binary files /dev/null and b/blob.png differ",
             "Binary files, content not shown: 1",
             utc(NOW + 3600),
             utc(NOW + 86400),
@@ -212,6 +212,23 @@ class ApprovedTest(ApproveCase):
         self.assertIn("| Makefile", highlighted)
         ignored = shown.split("== Ignored", 1)[1].split("==", 2)[1]
         self.assertIn("| debug.log", ignored)
+
+    def test_a_nul_byte_hides_no_script(self) -> None:
+        """Only a file whose name says it is binary is not shown."""
+        made = self.saved(
+            {
+                "run.sh": b"#!/bin/sh\n# \x00\necho hidden-words \xe2\x80\xae\n",
+                "tool": b"\x00\necho more-words\n",
+                "icon.png": b"\x89PNG\r\n\x00\x00not-shown",
+            }
+        )
+        self.approve(made.digest)
+        shown = self.display()
+        self.assertIn("echo hidden-words", shown)
+        self.assertIn("echo more-words", shown)
+        self.assertIn("U+202E RIGHT-TO-LEFT OVERRIDE", shown)
+        self.assertNotIn("not-shown", shown)
+        self.assertIn("Binary files, content not shown: 1", shown)
 
     def test_what_was_not_recorded_is_said(self) -> None:
         """No tests and no count are not shown as good results."""

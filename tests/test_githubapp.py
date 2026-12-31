@@ -221,6 +221,10 @@ class HostCase(unittest.TestCase):
         self.patch(presence, "require", self.confirmed.append)
         self.patch(github, "send", self.hub.send)
 
+    def stores(self) -> list[str]:
+        """Return the confirmations that stood before an app was stored."""
+        return [action for action in self.confirmed if action.startswith("store")]
+
     def patch(self, target: Any, name: str, value: Any) -> None:
         """Replace an attribute for one test."""
         patcher = mock.patch.object(target, name, value)
@@ -364,7 +368,7 @@ class Refused(Case):
         self.browser.behave = lambda: self.browser.back(value="x" * 43)
         self.refused()
         self.assertEqual(self.hub.calls, [])
-        self.assertEqual(self.confirmed, [])
+        self.assertEqual(self.stores(), [])
 
     def test_no_state_at_all(self) -> None:
         """A redirect without it is as wrong."""
@@ -385,7 +389,11 @@ class Refused(Case):
     def test_a_second_code_while_the_owner_confirms(self) -> None:
         """Until the app is stored a second code spoils the run."""
         self.patch(
-            presence, "require", lambda action: self.browser.back("another") and None
+            presence,
+            "require",
+            lambda action: (
+                action.startswith("store") and self.browser.back("another") and None
+            ),
         )
         self.refused()
 
@@ -428,7 +436,7 @@ class Refused(Case):
         data = self.refused()
         self.assertIn("example-other", data["message"])
         self.assertIn("delete", " ".join(data["warnings"]).lower())
-        self.assertEqual(self.confirmed, [])
+        self.assertEqual(self.stores(), [])
 
     def test_an_organization_that_is_a_user(self) -> None:
         """--org means an organization of that name."""
@@ -453,7 +461,7 @@ class Refused(Case):
             with self.subTest(permissions=permissions):
                 self.hub.permissions = permissions
                 self.refused()
-        self.assertEqual(self.confirmed, [])
+        self.assertEqual(self.stores(), [])
 
     def test_events(self) -> None:
         """The app has none."""
@@ -477,6 +485,18 @@ class Refused(Case):
 
         self.patch(presence, "require", no)
         self.refused(code=9)
+
+    def test_presence_comes_before_the_browser(self) -> None:
+        """T-93: without it nothing is opened and nothing changes."""
+
+        def no(_action: str) -> None:
+            raise contract.CabinError(
+                contract.Exit.APPROVAL, "Not confirmed.", next="ask_owner"
+            )
+
+        self.patch(presence, "require", no)
+        data = self.run_setup(code=9)
+        self.assertEqual((data["changed"], self.browser.opened), ("no", []))
 
     def test_no_approval_key(self) -> None:
         """The app needs the key that confirms it: exit code 9 at the start."""
@@ -537,7 +557,8 @@ class Stored(Case):
         self.assertEqual(stat.S_IMODE((folder / "key.pem").stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
         self.assertEqual(github.load_app(OWNER, []).app_id, APP_ID)
-        self.assertEqual(len(self.confirmed), 1)
+        self.assertEqual(len(self.confirmed), 2)
+        self.assertEqual(len(self.stores()), 1)
         shown = self.shown.getvalue()
         for text in ("Example-Owner", "contents", "pull_requests", "metadata"):
             self.assertIn(text, shown)
@@ -641,7 +662,8 @@ class Replaced(Case):
         self.answers["replace"] = "Example-Owner"
         self.run_setup()
         self.assertEqual(github.load_app(OWNER, []).app_id, APP_ID)
-        self.assertEqual(len(self.confirmed), 1)
+        self.assertEqual(len(self.confirmed), 2)
+        self.assertEqual(len(self.stores()), 1)
 
     def test_an_interrupted_replacement_leaves_no_wrong_pair(self) -> None:
         """A new key is never beside the record of the old app."""

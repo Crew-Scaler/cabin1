@@ -564,6 +564,7 @@ def _setup(ctx: contract.Context) -> dict[str, Any]:
             "That is not the name of a GitHub account.",
             next=contract.ASK_OWNER,
         )
+    presence.require(f"create a GitHub App for account {account}")
     ctx.step("app")
     made, key = _create(ctx, account, organization)
     open_browser(f"{GITHUB}/apps/{made.slug}/installations/new")
