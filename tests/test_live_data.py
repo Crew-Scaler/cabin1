@@ -500,25 +500,25 @@ done
     def test_t73_an_open_connection_ends_with_the_sandbox(self) -> None:
         """A download that still runs when the install sandbox is deleted.
 
-        It is seen on the host as a connection to the registry that was not there
-        before the download. Without one, the test says that it was not run.
+        It is seen on the host as a connection of sbx to the registry. sbx may
+        carry the download on a connection that the install opened before, so all
+        of them count. Without one, the test says that it was not run.
         """
 
-        def connections(addresses: set[str]) -> set[tuple[str, str]]:
+        def connections(addresses: set[str]) -> set[str]:
             done = subprocess.run(  # nosec B603  # fixed read-only call
-                ["/usr/sbin/netstat", "-an", "-l", "-p", "tcp"],
+                ["/usr/sbin/lsof", "-nP", "-a", "-iTCP", "-sTCP:ESTABLISHED"]
+                + ["-c", "sbx", "-c", "sandboxd", "-Fn"],
                 capture_output=True,
                 text=True,
                 timeout=60,
-                check=True,
+                check=False,  # 1 if there is none
             )
-            found = set()
-            for line in done.stdout.splitlines():
-                fields = line.split()
-                if len(fields) > 5 and fields[5] == "ESTABLISHED":
-                    if fields[4] in addresses:
-                        found.add((fields[3], fields[4]))
-            return found
+            return {
+                line[1:]
+                for line in done.stdout.splitlines()
+                if line.startswith("n") and line.partition("->")[2] in addresses
+            }
 
         download = (
             "url=$(curl -sSf https://pypi.org/pypi/numpy/json | python3 -c "
@@ -535,14 +535,13 @@ done
             helper = install_sandbox(lab, "t-73")
             session = lab.host.hold(helper, 600)
             addresses = {
-                f"{item[4][0]}.443"
+                f"[{item[4][0]}]:443" if ":" in item[4][0] else f"{item[4][0]}:443"
                 for item in socket.getaddrinfo(
                     "files.pythonhosted.org", 443, type=socket.SOCK_STREAM
                 )
             }
-            before = connections(addresses)
             sizes = [int(size) for size in inside(lab, helper, download).split()]
-            opened = connections(addresses) - before
+            carrying = connections(addresses)
             finish(lab, running)
 
             self.assertGreater(sizes[1], sizes[0], "the download did not run")
@@ -550,15 +549,15 @@ done
             lab.until(
                 lambda: session.poll() is not None, 30, "the session of the sandbox"
             )
-            if not opened:
+            if not carrying:
                 self.skipTest(
-                    "T-73 cannot be observed on this host: no new connection to the "
-                    "registry appeared here while the install sandbox downloaded"
+                    "T-73 cannot be observed on this host: sbx had no connection to "
+                    "the registry while the install sandbox downloaded"
                 )
             start = time.monotonic()
             lab.until(
-                lambda: not opened & connections(addresses),
-                150,  # longer than an idle connection stays in a pool
+                lambda: not carrying & connections(addresses),
+                15,  # an idle connection stays in the pool of sbx for longer
                 "the connection to the registry ends",
             )
             say(
