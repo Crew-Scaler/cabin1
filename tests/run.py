@@ -51,7 +51,7 @@ UNITS = {
     "D6": ("packages", "lockfile"),
     "P1": ("candidate",),
     "P2": ("submit",),
-    "P3": ("approve",),
+    "P3": ("approve", "approvals"),
     "P4": ("publish", "github"),
 }
 
