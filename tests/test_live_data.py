@@ -349,9 +349,10 @@ class Network(unittest.TestCase):
         """A registry address with another host name is refused and logged."""
         other = "www.python.org"
 
+        # A CDN has many IPv4 blocks but few IPv6 ones: compare the first 32 bits.
         def networks(host: str) -> set[tuple[str, ...]]:
-            found = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
-            return {tuple(str(item[4][0]).split(".")[:2]) for item in found}
+            found = socket.getaddrinfo(host, 443, socket.AF_INET6, socket.SOCK_STREAM)
+            return {tuple(str(item[4][0]).split(":")[:2]) for item in found}
 
         with Lab(self, "t-10", minutes=10) as lab:
             if not networks(other) & networks("pypi.org"):
