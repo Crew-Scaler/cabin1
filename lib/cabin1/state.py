@@ -200,7 +200,10 @@ def _replace(path: Path, data: bytes) -> None:
 def _owners_only(path: Path) -> bool:
     """Tell whether a file is one that is never guessed (design 11)."""
     paths = contract.paths()
-    return path in (paths.config, paths.repos) or paths.approvals in path.parents
+    folders = (paths.approvals, paths.github_apps)
+    return path in (paths.config, paths.repos) or any(
+        folder in path.parents for folder in folders
+    )
 
 
 def _recover(

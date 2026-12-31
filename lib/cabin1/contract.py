@@ -381,6 +381,11 @@ class StatePaths:
         """Owner approvals."""
         return self.root / "approvals"
 
+    @property
+    def github_apps(self) -> Path:
+        """The GitHub Apps of the owner, one folder per account."""
+        return self.root / "github-apps"
+
     def project(self, project: str) -> Path:
         """Folder of one project."""
         _require(valid_project(project), "project name")
