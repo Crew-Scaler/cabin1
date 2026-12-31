@@ -118,6 +118,20 @@ def _approve_example_repository(env: Env) -> None:
     env.clear_trace()
 
 
+def seed_example_project(env: Env) -> None:
+    """Seed the project that the example of ``submit`` names, once."""
+    record = env.state / "projects" / PROJECT / "project.json"
+    if not record.exists() or json.loads(record.read_text("utf-8"))["seed"]:
+        return
+    _approve_example_repository(env)
+    result = env.run("seed", "--project", PROJECT, "--repo", "demo")
+    if result.code != 0:
+        raise AssertionError(f"seed failed: {result.stdout}{result.stderr}")
+    # The replaced sbx has no files: the export of submit gets an empty archive.
+    env.fake.on("exec", contains="cabin1-submit-export", stdout="\0" * 10240)
+    env.clear_trace()
+
+
 def example_argv(env: Env, command: contract.Command) -> list[str]:
     """Return the example command line of a command."""
     (env.tmp / "in.txt").write_text("in\n", "utf-8")
@@ -128,6 +142,8 @@ def example_argv(env: Env, command: contract.Command) -> list[str]:
         (staging / "in.txt").write_text("in\n", "utf-8")
     if command.name == "seed":
         _approve_example_repository(env)
+    if command.name == "submit":
+        seed_example_project(env)
     words = command.name.split() + ([command.flag] if command.flag else [])
     return words + [a.replace("{tmp}", str(env.tmp)) for a in command.example]
 

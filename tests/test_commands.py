@@ -56,6 +56,8 @@ class CommandCase(unittest.TestCase):
             create = REGISTRY.get("create")
             self.need_built(create)
             common.make_project(made)
+        if command.name == "submit":
+            common.seed_example_project(made)
 
     def each(self, check: Callable[[contract.Command], None]) -> None:
         """Run a check for every command, each in a subtest of its own.

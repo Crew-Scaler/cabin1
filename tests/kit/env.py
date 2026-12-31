@@ -277,6 +277,8 @@ class Env:
                 continue
             text = path.read_bytes().decode("utf-8", "replace")
             text = _without_started(path, text)
+            # A candidate names the mirror by its whole path.
+            text = text.replace(str(self.root), "<root>")
             if path.suffix == ".json":
                 value = _without_volatile(json.loads(text))
                 text = json.dumps(value, sort_keys=True)
