@@ -534,11 +534,12 @@ done
             running = pause_install(lab, "t-73", "stream", "--update-lockfile")
             helper = install_sandbox(lab, "t-73")
             session = lab.host.hold(helper, 600)
+            found = socket.getaddrinfo(
+                "files.pythonhosted.org", 443, type=socket.SOCK_STREAM
+            )
             addresses = {
-                f"[{item[4][0]}]:443" if ":" in item[4][0] else f"{item[4][0]}:443"
-                for item in socket.getaddrinfo(
-                    "files.pythonhosted.org", 443, type=socket.SOCK_STREAM
-                )
+                f"[{ip}]:443" if ":" in ip else f"{ip}:443"
+                for ip in (str(item[4][0]) for item in found)
             }
             sizes = [int(size) for size in inside(lab, helper, download).split()]
             carrying = connections(addresses)
