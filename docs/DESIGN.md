@@ -1,6 +1,6 @@
 # cabin1 design: agent sandboxes on local Docker Sandboxes
 
-Status: design draft, revision 15, 2026-12-31 (what the secret scan of `submit` refuses). Changes per revision are in [design-history.md](design-history.md). Phases 1 and 2 (Core and Data, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
+Status: design draft, revision 16, 2026-12-31 (publishing that any user can set up). Changes per revision are in [design-history.md](design-history.md). Phases 1 and 2 (Core and Data, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
 Scope: an interim stack on a macOS 14 or later host with Apple silicon, used until a dedicated host with stronger isolation is set up. Other platforms are added after testing.
 Runtime: local Docker Sandboxes (`sbx`) only. This revision replaces the earlier design based on hardened `runc` containers.
 cabin1 is open source. This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
@@ -99,7 +99,7 @@ Assets: the host and its files, Git hosting credentials and signing keys, model 
 | Poisoned persistent state | A task leaves a modified script for the next task | Backups before risky work, diff against the last published state, review before publish |
 | Hung or runaway jobs | A command ignores a timeout | Timeout enforced inside the sandbox; fallback stops the sandbox, which normally ends every process in the VM; a sandbox that does not stop needs the owner (section 11) |
 | Agent mistakes | An agent removes a sandbox or resets sbx | Agents use `cabin1` only; `cabin1` backs up before removal; reset and prune are never called |
-| Prompt injection | Repository text tells the agent to publish or exfiltrate data | Offline by default, scoped installs, no credentials inside, signed approval, separate publishing identity, branch protection |
+| Prompt injection | Repository text tells the agent to publish or exfiltrate data | Offline by default, scoped installs, no credentials inside, signed approval, separate publishing identity, optional branch protection |
 | Hostile output | Sandbox output has terminal escapes or is huge | Output is capped, control characters stripped, returned as JSON strings; everything reported from inside is untrusted |
 
 ## 5. Architecture
@@ -164,7 +164,7 @@ Components:
 | --- | --- | --- |
 | Repaired | The problem is inside a cabin1 sandbox and has one safe fix: a leftover install sandbox, a missing deny rule (after the sandbox has been stopped), kit allow rules, a sandbox still running after a timeout | The next command that uses the sandbox fixes it and reports it. `doctor` and `status` only report it. |
 | Blocked | **Every other check in the table below.** Any check that is not listed as repaired or warning blocks by default, including checks added later. | Commands that use a sandbox exit with code 8 until `setup` or the owner fixes it, even if the sandbox is already running. A problem in one project blocks only that project. |
-| Warning | Nothing is unsafe: a newer sbx version, an old backup, disk space getting low, sandboxes outside cabin1 | Reported only |
+| Warning | Nothing is unsafe: a newer sbx version, an old backup, disk space getting low, sandboxes outside cabin1; for publishing, no approval key, no GitHub App for an approved repository, or an app key file that is not encrypted or that others can read | Reported only |
 
 **Work that is already running** may finish, unless its own sandbox is exposed. A sandbox is exposed if:
 
@@ -283,7 +283,7 @@ Agent commands:
 | `cabin1 status [--project P] --json` | Read-only view of sandboxes, jobs, backups, policy state and disk use (section 14) |
 | `cabin1 rm --project P --json` | Backs up the project, checks the sandbox name and ID against cabin1's records, then removes the sandbox with `sbx rm --force` |
 
-Owner-only commands (section 13): `cabin1 approve`, `cabin1 publish`, `cabin1 restore`, `cabin1 repo add`, `cabin1 repo remove`, `cabin1 backup prune`, `cabin1 rm --without-backup`, `cabin1 setup --update-sbx`.
+Owner-only commands (section 13): `cabin1 approve`, `cabin1 publish`, `cabin1 restore`, `cabin1 repo add`, `cabin1 repo remove`, `cabin1 backup prune`, `cabin1 rm --without-backup`, `cabin1 setup --update-sbx`, `cabin1 setup approval-key`, `cabin1 setup github-app`, `cabin1 setup branch-protection`.
 
 Behavior shared by all commands:
 
@@ -482,7 +482,7 @@ Sections 6, 8 and 11 rely on eight sbx behaviors. They are checked at the start 
 ## 13. Approval and publishing identity
 
 - `cabin1 approve --project P --hash H` is run by the owner in their own terminal. It shows the full candidate and signs an approval with a key that requires user presence, such as a FIDO2 security key with touch required (R-07). The signature covers the candidate hash, which includes the commit message and the pull request title and text, plus a single-use nonce and two times: publishing must start before the first (default 1 hour) and finish before the second (default 24 hours). `approve` shows both times, the full diff, the message, the title and text, and any flagged Unicode characters.
-- `cabin1 publish` takes no approval flag. It verifies the signature, recomputes the candidate hash, including the tree, commit message and pull request text, and checks both times and the nonce, then commits, pushes `cabin1/PROJECT/HASH` (never force) and opens a pull request. `HASH` is the start of the candidate hash. Without a valid approval it exits with code 9.
+- `cabin1 publish` takes no approval flag. It verifies the signature, recomputes the candidate hash, including the tree, commit message and pull request text, and checks both times and the nonce, then commits, pushes `cabin1/PROJECT/HASH` (never force) and opens a pull request. `HASH` is the first 12 characters of the candidate hash. Without a valid approval it exits with code 9.
 - **Publishing can be resumed.** It has three steps on GitHub: commit, branch, pull request. cabin1 records each one when it is done. If publishing is interrupted, the owner runs `publish` again:
   - The signature and the candidate hash are checked again in full. The signed finish time is a hard limit that no record on the host can extend. After it, the owner approves again.
   - cabin1 looks for the branch and pull request by the branch name, which is always the same for one candidate, and continues with the first missing step. The result is one branch and one pull request.
@@ -490,16 +490,28 @@ Sections 6, 8 and 11 rely on eight sbx behaviors. They are checked at the start 
   - An existing pull request must have the approved target branch. If someone has edited its title or text on GitHub, cabin1 reports the difference and leaves the edit in place.
   - The approval is marked as used when publishing starts. From then on it can only finish that same candidate.
   - Repeating a finished publish returns the existing pull request and changes nothing.
-- **Separate publishing identity (R-02).** Pushes and pull requests use a GitHub App installed only on approved repositories, with contents and pull request write permissions, and without administration rights or the Workflows permission, so GitHub itself refuses workflow changes. Because the pull request author is the app, the owner can approve it. Branch protection requires a pull request, an approving review from the owner, dismissal of stale approvals, and no force pushes. The app's private key is kept where agents cannot use it, as far as a shared host user allows (D-2).
+- **Separate publishing identity (R-02).** Pushes and pull requests use a GitHub App that the owner creates with `cabin1 setup github-app` and owns. cabin1 ships no App and no App credential. The App has Contents and Pull requests write and Metadata read, no other permission, no events and no active webhook, and it is private, so it can be installed only on the account that owns it. Without the Workflows permission, GitHub itself refuses workflow changes. Because the pull request author is the app, the owner can approve it. The owner chooses the repositories when installing it. There is one App per account or organization. For each publish, cabin1 looks up the installation of the repository and asks for a token for that repository and those permissions only; it refuses a token with any other permission. The private key is stored only encrypted with a passphrase, and is kept where agents cannot use it, as far as a shared host user allows (D-2).
 - **Commit signing.** Commits are created through the GitHub API as the app, with no custom author or committer, so GitHub marks them as verified (D-10).
 - **App key.** The app private key is stored so that each use needs the owner's presence, and each publish creates a short-lived installation token that expires after the publish (D-2).
-- Owner-only commands: `approve`, `publish`, `restore`, `repo add`, `repo remove`, `backup prune`, `rm --without-backup`, `setup --update-sbx`. Called without the owner presence step, they change nothing and exit with code 9.
+- Owner-only commands: `approve`, `publish`, `restore`, `repo add`, `repo remove`, `backup prune`, `rm --without-backup`, `setup --update-sbx`, `setup approval-key`, `setup github-app`, `setup branch-protection`. Called without the owner presence step, they change nothing and exit with code 9.
 
 Limits, stated plainly:
 
 - Agents act as the same host user, which can call `sbx` directly and read host files. A presence key raises the bar but does not stop every same-user attack.
 - A signed commit proves which key signed it, not that a human reviewed it.
-- Branch protection works only if credentials available to agents cannot change or bypass it.
+- Branch protection is optional. Without it, the app key, or any other credential with write access, can push to the default branch. Where it is set, it works only if credentials available to agents cannot change or bypass it.
+
+### Setting up publishing
+
+The three steps are typed by the owner at a terminal. The first two are needed to publish; the third is optional.
+
+**Approval key.** `cabin1 setup approval-key` creates a Secure Enclave key that asks for Touch ID, with macOS's own `sc_auth` and `ssh-keygen`, and puts `approval-key` and `approval-key.pub` in the state folder. It never replaces an existing key.
+
+**GitHub App.** `cabin1 setup github-app [--org NAME]` needs the approval key. It serves a page on `127.0.0.1` that posts an app manifest to GitHub, and waits for the redirect with a random `state`, at most 10 minutes, for one code. Before storing anything it checks that the App's owner is the expected account and that its permissions and events are exactly those above, shows both, and asks for Touch ID. The key is passed to `openssl` without being written to disk unencrypted. The webhook secret and client secret are discarded. The App ID and the key are kept in the state folder under `github-apps/ACCOUNT/`, as `app.json` and `key.pem` (encrypted PKCS#8; an empty passphrase is refused). cabin1 then opens the App's installation page, and afterwards reports for each approved repository of that account whether the App is installed. An App already set up for the account is replaced only after a further confirmation.
+
+**Branch protection (optional).** `cabin1 setup` and `setup github-app` offer it, the owner may skip it, and nothing requires it. `cabin1 setup branch-protection --repo NAME` adds a ruleset `cabin1` on the default branch: a pull request with one approving review, stale approvals dismissed, no force push, no deletion. Repository administrators may bypass it through a pull request only. cabin1 shows the rules first and changes no other ruleset or branch protection. It asks for a fine-grained token with Administration write on that repository, typed hidden, held in memory for this one run and never stored; the owner then deletes it on GitHub. Without a token it prints the steps to do it by hand. Where GitHub does not offer rulesets (a private repository on a free plan), it says so.
+
+`publish` warns when it sees no ruleset requiring a pull request on the target's default branch. It does not refuse.
 
 ### Claude Code permission rules
 
@@ -519,6 +531,8 @@ The owner may add these rules; this document changes no settings.
       "Bash(cabin1 publish *)", "Bash(cabin1 approve *)", "Bash(cabin1 restore *)",
       "Bash(cabin1 repo add *)", "Bash(cabin1 repo remove *)", "Bash(cabin1 backup prune *)",
       "Bash(cabin1 rm *--without-backup*)", "Bash(cabin1 setup *--update-sbx*)",
+      "Bash(cabin1 setup approval-key*)", "Bash(cabin1 setup github-app*)",
+      "Bash(cabin1 setup branch-protection*)",
       "Bash(sbx *)", "Bash(docker *)"
     ]
   }
@@ -550,7 +564,7 @@ A local, read-only web view of the same data is a later optional phase (section 
 1. Sign in with `sbx login` in your own terminal.
 2. Approve the global deny-all policy if sbx already has a different global policy.
 3. Create the cabin1 configuration and register approved repositories with `cabin1 repo add`.
-4. Set up the approval key, the GitHub App for publishing, and branch protection on each approved repository.
+4. To publish: `cabin1 setup approval-key`, then `cabin1 setup github-app` (section 13). Branch protection with `cabin1 setup branch-protection` is optional. `setup` and `doctor` name each step that is still missing and its command; `doctor` uses no key and no passphrase.
 5. Optionally add the Claude Code permission rules.
 6. Run `cabin1 setup --json`, or let an agent run it.
 
@@ -705,6 +719,14 @@ Recovery tests. The test runner stops cabin1 or its worker with `kill -9` at a c
 | T-87 | With a scripted `sbx`, a rule that cabin1 did not add appears on a running install sandbox | Install sandbox deleted; exit code 8 |
 | T-88 | Submit a change to a repository that already holds a URL with a password on a line that stays unchanged | Not refused; the count is reported; no value appears |
 | T-89 | Add or change a line with a `localhost` URL with a password; separately, use `${DB_PASSWORD}` | Refused with exit code 8, value not shown; the placeholder is accepted |
+| T-90 | Read the manifest that `setup github-app` sends | Exactly the permissions of section 13, private, no events, webhook not active, redirect to `127.0.0.1` |
+| T-91 | Return a wrong `state`, a second code, an App of another account, or an App with an extra permission | Nothing stored |
+| T-92 | Complete the app flow against a scripted GitHub | Key file encrypted and readable by the owner only; no unencrypted key and no other secret on disk or in output |
+| T-93 | Run any of the three publishing setup steps without the owner | Exit code 9, nothing changed |
+| T-94 | `setup branch-protection` with a token, without one, skipped, and on a repository that cannot have rulesets (all with stand-ins) | The rules of section 13; the token is never stored or shown; other rules untouched; each case reported; skipping is not an error |
+| T-95 | `doctor` with each publishing step missing | A warning that names the command; `create` and `exec` still work |
+| T-96 | `publish` when the token has a further permission | Refused |
+| T-97 | The owner sets up the App and publishes to a private repository that has no branch protection | The App opens the pull request; `publish` warns that the default branch is unprotected |
 
 ## 18. Rollout phases (R-21)
 
@@ -735,6 +757,8 @@ Approval, publishing checks and owner-only cleanup are not deferred.
 - Persistent project state can carry poisoned files between tasks.
 - Loss of the host disk destroys both sbx state and the backups on that disk. Until a second backup folder is supported, only the host's own backups protect against this (D-16).
 - macOS or sbx updates can change behavior; rerun `doctor` and acceptance tests after updates.
+- Another program of the same host user can reach the local page during `setup github-app`. The owner check and Touch ID limit this; they do not close it.
+- A ruleset does not stop a credential with administration rights that agents can use, such as a signed-in `gh`.
 - Code that floods a sandbox with processes can leave it impossible to stop until the owner restarts the sbx daemon. It uses host CPU and memory meanwhile.
 
 ## 20. Open decisions

@@ -1,10 +1,23 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-31T14:09:59Z
+updated: 2026-12-31T14:54:12Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 16, 2026-12-31
+
+Approved by the owner at gate GD-4, with one change: branch protection is optional.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| The owner creates the GitHub App with `cabin1 setup github-app` and the approval key with `cabin1 setup approval-key` | cabin1 is open source, so publishing cannot depend on an App or on steps of one project | 9, 13, 15 |
+| `cabin1 setup branch-protection` is offered and may be skipped; `publish` only warns | Owner decision; a private repository on a free plan cannot have rulesets | 4, 13 |
+| Missing publishing setup is a warning | Sandbox commands do not need it | 6 |
+| Where the App ID and key are kept, the 12 characters in the branch name, and PKCS#8 keys with a passphrase that is not empty | Found while building `publish` | 13 |
+
+New acceptance tests: T-90 to T-97.
 
 ## Revision 15, 2026-12-31
 
