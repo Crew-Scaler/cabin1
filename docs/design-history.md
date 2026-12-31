@@ -1,10 +1,23 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-30T16:22:54Z
+updated: 2026-12-31T13:50:15Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 14, 2026-12-31
+
+Approved by the owner at gate G2. The text describes what was built in Phase 2.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| Requirements files may hold only listed lines and pip options, at most 4 MiB | Security review: an option could turn off "wheels only", an include could name any file, and a large file could hang the install | 8 |
+| The list of changed versions that `install` returns is cut at a size limit | Security review: a lockfile from a sandbox could fill the result and the audit log | 8 |
+| The retention of 5 backups is fixed | Design review: it could not be set | 10 |
+| A backup holds at most `copy_out_max_entries` entries | Design review: the limit was not in the design | 10 |
+
+No new acceptance tests; unit tests cover the changes.
 
 ## Revision 13, 2026-12-30
 

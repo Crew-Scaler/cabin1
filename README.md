@@ -7,15 +7,17 @@ mounted into it, and it has no network access.
 
 ## Status
 
-Early development. The first phase ("Core") is built: you can create a sandbox,
-run commands and background jobs in it, copy files in and out, and stop it.
+Early development. The first two phases ("Core" and "Data") are built: you can
+create a sandbox, seed it from an approved repository, install dependencies from
+a lockfile, run commands and background jobs, copy files in and out, back up,
+remove and restore, and stop it.
 
-**Not built yet:** seeding a project from a repository, installing dependencies,
-backups, removing a sandbox, and publishing results with owner approval. The
-[design](docs/DESIGN.md) describes them; section 18 gives the order.
+**Not built yet:** publishing results with owner approval. The
+[design](docs/DESIGN.md) describes it; section 18 gives the order. The command
+list below still shows the first phase only.
 
-Because there are no backups yet, do not keep the only copy of anything in a
-sandbox.
+Backups are on the same disk as the sandboxes, so they do not protect against
+losing that disk.
 
 ## Requirements
 
@@ -159,7 +161,7 @@ user has passwordless `sudo` inside its VM. See the
 ## Development
 
 ```sh
-python3 tests/run.py               # unit tests with a fake sbx, about 20 minutes
+python3 tests/run.py               # unit tests with a fake sbx, about 100 minutes
 python3 tests/run.py --only C7     # one unit
 python3 tests/run.py --live T-13   # one test against real sandboxes
 ```
