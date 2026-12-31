@@ -291,5 +291,87 @@ class ScanTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 10)
 
 
+# Put together at run time, like the other fake credentials.
+BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+END = "-----END " + "PRIVATE KEY-----"
+KEY = f"one\n{BEGIN}\n{FILL[:64]}\n{FILL[:64]}\nQm9keQ==\n{END}\nafter\n"
+
+
+class NewLinesTest(unittest.TestCase):
+    """Publishing refuses only what a candidate adds or changes (design 12.7)."""
+
+    @staticmethod
+    def lines(content: str, new: tuple[int, ...], new_name: bool = False) -> list[int]:
+        """Return the lines of the hits that count."""
+        hits = scan.new_hits("a.py", content.encode(), new, new_name=new_name)
+        return [hit.line for hit in hits]
+
+    def test_unchanged_lines_are_left_out(self) -> None:
+        """Only a credential on a new or changed line counts."""
+        content = f"{GITHUB}\nx\n{NPM}\n"
+        self.assertEqual(self.lines(content, (2,)), [])
+        self.assertEqual(self.lines(content, (3,)), [3])
+        self.assertEqual(self.lines(content, ()), [])
+
+    def test_a_password_for_localhost(self) -> None:
+        """No host is let through; a placeholder is."""
+        address = "postgresql" + "://"
+        written = f'URL = "{address}user:{PASSWORD}@localhost/db"\n'
+        self.assertEqual(self.lines(written, (1,)), [1])
+        placed = f'URL = "{address}user:${{DB_PASSWORD}}@localhost/db"\n'
+        self.assertEqual(self.lines(placed, (1,)), [])
+
+    def test_the_name_counts_only_if_it_is_new(self) -> None:
+        """A credential in the name of a new file."""
+        for new_name, found in ((True, [0]), (False, [])):
+            hits = scan.new_hits(f"{GITHUB}.txt", b"x\n", (1,), new_name=new_name)
+            self.assertEqual([hit.line for hit in hits], found)
+            self.assertNotIn(GITHUB, repr(hits))
+
+    def test_a_private_key_block(self) -> None:
+        """A new line anywhere in the block counts for its first line."""
+        for line in (2, 3, 5, 6):
+            with self.subTest(line=line):
+                self.assertEqual(self.lines(KEY, (line,)), [2])
+        for line in (1, 7):
+            with self.subTest(line=line):
+                self.assertEqual(self.lines(KEY, (line,)), [])
+
+    def test_a_header_without_a_key_is_one_line(self) -> None:
+        """Code that names the header does not take in the lines after it."""
+        content = f'MARK = "{BEGIN}"\n\ndef parse(text):\n    return text\n'
+        self.assertEqual(self.lines(content, (4,)), [])
+        self.assertEqual(self.lines(content, (1,)), [1])
+
+    def test_a_key_block_that_shares_its_first_line(self) -> None:
+        """Another credential on the first line does not hide the block."""
+        content = f"{GITHUB} {BEGIN}\n{FILL[:64]}\n{END}\n"
+        self.assertEqual(self.lines(content, (2,)), [1])
+
+    def test_utf_16_counts_in_full(self) -> None:
+        """Git counts its lines by bytes, so every line counts as new."""
+        content = f"{GITHUB}\nx\n".encode("utf-16")
+        hits = scan.new_hits("a", content, (2,), new_name=False)
+        self.assertEqual([hit.line for hit in hits], [1])
+        self.assertEqual(scan.new_hits("a", content, (), new_name=False), [])
+
+    def test_many_headers_take_little_time(self) -> None:
+        """Blocks do not overlap."""
+        content = f"{BEGIN} {FILL[:64]}\n" * 5000
+        start = time.monotonic()
+        self.assertEqual(self.lines(content, ()), [])
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_refuse(self) -> None:
+        """The same error as for a dependency file; nothing for no hits."""
+        scan.refuse([])
+        with self.assertRaises(contract.CabinError) as caught:
+            scan.refuse(scan.scan("a", GITHUB))
+        self.assertEqual(caught.exception.code, contract.Exit.REFUSED)
+        self.assertNotIn(
+            GITHUB, caught.exception.message + json.dumps(caught.exception.data)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

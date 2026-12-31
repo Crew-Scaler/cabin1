@@ -1,8 +1,9 @@
 """Secret scan for dependency files and publish candidates (unit D1).
 
-Design 8 and 12 point 7. ``install`` passes the dependency files, ``submit`` the
-candidate files and the commit and pull request text, each with the name to
-report. ``require_clean`` raises exit code 8; ``scan`` only returns the places.
+Design 8 and 12 point 7. ``install`` passes the dependency files to
+``require_clean``, which raises exit code 8. ``submit`` counts what ``scan``
+finds in the base commit, and hands ``refuse`` what ``new_hits`` finds in the
+changed files and what ``scan`` finds in the commit and pull request text.
 No result, message or error holds a value or a part of a line.
 
 It looks for known formats only, not for random looking text, because lockfiles
@@ -17,13 +18,14 @@ from __future__ import annotations
 import bisect
 import codecs
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from cabin1 import contract
 
 # A token does not start in the middle of a word or of a base64 text.
 _START = r"(?<![A-Za-z0-9])"
+_KEY_HEADER = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
 _FORMATS = tuple(
     (what, re.compile(_START + pattern))
     for what, pattern in (
@@ -50,7 +52,7 @@ _FORMATS = tuple(
             r"(?<![_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}"
             r"\.[A-Za-z0-9_-]{10}",
         ),
-        ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
+        ("private key", _KEY_HEADER),
     )
 )
 
@@ -72,6 +74,13 @@ _VALUE = r"(?:\"(?P<double>[^\"\n]*)\"|'(?P<single>[^'\n]*)'|(?P<bare>\S*))"
 _REGISTRY_SETTING = re.compile(":" + _KEYS + _VALUE)
 _PLAIN_SETTING = re.compile(r"(?<![A-Za-z0-9_])" + _KEYS + _VALUE)
 _NPM_FILES = frozenset({".npmrc", "npmrc", "package.json"})
+
+_KEY_BEGIN = re.compile(_KEY_HEADER)
+_KEY_END = "-----END "
+# What may stand between the first and the last line of a key: base64, a
+# "Name: value" header, nothing, or a line with a long run of base64 in it.
+_KEY_BODY = re.compile(r"\A(?:[A-Za-z0-9+/=]*\Z|[A-Za-z][A-Za-z-]*: )")
+_KEY_RUN = re.compile(r"[A-Za-z0-9+/]{40}")
 
 _URL = "password or token in a URL"
 _SETTING = "npm credential setting"
@@ -141,10 +150,14 @@ def _without_values(name: str) -> tuple[str, str | None]:
     return name, what
 
 
+def _wide(content: bytes | str) -> bool:
+    boms = (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+    return isinstance(content, bytes) and content.startswith(boms)
+
+
 def _text(content: bytes | str) -> str:
     if isinstance(content, bytes):
-        wide = content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
-        content = content.decode("utf-16" if wide else "utf-8", "replace")
+        content = content.decode("utf-16" if _wide(content) else "utf-8", "replace")
     return content.replace("\\/", "/")  # as JSON may write a URL
 
 
@@ -159,6 +172,50 @@ def scan(name: str, content: bytes | str) -> list[Hit]:
     return [Hit(shown, line, what) for line, what in sorted(lines.items())]
 
 
+def _block_end(lines: list[str], begin: int) -> int:
+    """Return the last line of the private key that starts on line ``begin``."""
+    if _KEY_END in lines[begin - 1]:
+        return begin
+    for number in range(begin + 1, len(lines) + 1):
+        line = lines[number - 1].strip()
+        if _KEY_END in line:
+            return number
+        # The next header ends a block, so that no line is read twice.
+        if _KEY_BEGIN.search(line):
+            return number - 1
+        if not _KEY_BODY.match(line) and not _KEY_RUN.search(line):
+            return number - 1
+    return len(lines)
+
+
+def new_hits(
+    name: str, content: bytes, new_lines: Collection[int], *, new_name: bool
+) -> list[Hit]:
+    """Return the places that a change adds or touches (design 12 point 7).
+
+    ``new_lines`` are the numbers of the added and changed lines, and
+    ``new_name`` says that the file is new. A private key counts if any line of
+    its block does. In UTF-16 every line counts once one does, because the
+    numbers of Git are of bytes and need not be those of the text.
+    """
+    lines = _text(content).split("\n")
+    wanted = set(new_lines)
+    if wanted and _wide(content):
+        wanted = set(range(1, len(lines) + 1))
+    found = []
+    for hit in scan(name, content):
+        if not hit.line:
+            counts = new_name
+        elif _KEY_BEGIN.search(lines[hit.line - 1]):
+            block = range(hit.line, _block_end(lines, hit.line) + 1)
+            counts = not wanted.isdisjoint(block)
+        else:
+            counts = hit.line in wanted
+        if counts:
+            found.append(hit)
+    return found
+
+
 def _described(hit: Hit) -> str:
     name = " ".join(hit.file.split())
     if len(name) > _NAME_SHOWN:
@@ -170,10 +227,17 @@ def _described(hit: Hit) -> str:
 def require_clean(files: Iterable[tuple[str, bytes | str]]) -> None:
     """Raise exit code 8 if a file or text holds a credential.
 
-    ``files`` are names with their content. The error names files and lines,
-    and lists them under ``secrets`` in the result.
+    ``files`` are names with their content.
     """
-    hits = [hit for name, content in files for hit in scan(name, content)]
+    refuse([hit for name, content in files for hit in scan(name, content)])
+
+
+def refuse(hits: Sequence[Hit]) -> None:
+    """Raise exit code 8 if there is a hit.
+
+    The error names files and lines, and lists them under ``secrets`` in the
+    result.
+    """
     if not hits:
         return
     named = ", ".join(_described(hit) for hit in hits[:_SHOWN])
