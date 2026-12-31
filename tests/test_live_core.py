@@ -94,12 +94,7 @@ def _disk_bytes(lab: Lab, project: str) -> int:
 
 def _killed(lab: Lab, step: str, *argv: str) -> None:
     """Run cabin1 and end it with ``kill -9`` at a step."""
-    lab.env.clear_trace()
-    result = lab.env.run(*argv, stop_at=step, timeout=900)
-    reached = lab.env.killed.read_text("utf-8") if lab.env.killed.exists() else ""
-    lab.case.assertEqual(
-        reached, step, f"the step was not reached: {result.code} {result.stdout}"
-    )
+    lab.kill_at(step, *argv)
 
 
 def _create_argv(project: str) -> tuple[str, ...]:

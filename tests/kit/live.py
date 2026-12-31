@@ -461,6 +461,16 @@ class Lab:
         argv = ("create", "--project", project, "--wait", str(WAIT_S), "--json")
         return self.cabin(*argv, expect=expect, timeout=900).data
 
+    def kill_at(self, step: str, *argv: str) -> None:
+        """Run cabin1 and end it with ``kill -9`` at a step."""
+        self.env.clear_trace()
+        result = self.env.run(*argv, stop_at=step, timeout=900)
+        killed = self.env.killed
+        reached = killed.read_text("utf-8") if killed.exists() else ""
+        self.case.assertEqual(
+            reached, step, f"the step was not reached: {result.code} {result.stdout}"
+        )
+
     def execute(
         self,
         project: str,
