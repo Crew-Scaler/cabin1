@@ -15,6 +15,7 @@ sandbox says is untrusted and checked here; nothing of it is written on the host
 from __future__ import annotations
 
 import base64
+import codecs
 import glob
 import json
 import os
@@ -24,9 +25,10 @@ import secrets
 import tempfile
 import threading
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, BinaryIO, cast
+from urllib.parse import unquote, urlsplit
 
 from cabin1 import (
     contract,
@@ -87,10 +89,42 @@ _ROOT_FILES = {
 # The manifests that a pattern of a workspace may find.
 _MANIFESTS = {"package.json": "package", "pyproject.toml": "pyproject"}
 _ARCHIVES = (".whl", ".tar.gz", ".tgz", ".tar", ".zip")
-_INCLUDE = re.compile(
-    r"^\s*(?:-r|-c|--requirement(?=[\s=])|--constraint(?=[\s=]))\s*=?\s*([^\s#]+)",
-    re.MULTILINE,
+# A requirements file is read line by line; a larger one is refused.
+_REQUIREMENTS_BYTES = 4 * 1024 * 1024
+# What ``-r`` and ``-c`` may name: no other file of the project is copied.
+_INCLUDABLE = (".txt", ".in")
+_INCLUDES = frozenset({"-r", "--requirement", "-c", "--constraint"})
+# The options of pip that a requirements file may use; none of them makes pip
+# build from source. pip also takes a shortened name, so only these exact ones
+# pass. ``--no-binary`` and ``-e`` are not among them.
+_FLAGS = frozenset({"--no-index", "--prefer-binary", "--pre", "--require-hashes"})
+_VALUED = _INCLUDES | {
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-f",
+    "--find-links",
+    "--trusted-host",
+    "--only-binary",
+    "--hash",
+}
+# A requirement by name, with extras and versions, or by address. Nothing in
+# these patterns backtracks, so no line takes long.
+_PACKAGE = r"[A-Za-z0-9][A-Za-z0-9._-]*+\s*+(?:\[[A-Za-z0-9._, -]*+\]\s*+)?+"
+_VERSION = r"(?:===|==|!=|<=|>=|~=|<|>)\s*+[A-Za-z0-9.*+!_-]++"
+_NAMED = re.compile(rf"{_PACKAGE}\(?+\s*+(?:{_VERSION}\s*+(?:,\s*+)?+)*+\)?+")
+_ADDRESSED = re.compile(rf"(?:{_PACKAGE}@\s*+)?+(https://\S++)")
+# A name with such an end is a file to pip, not a package.
+_PIP_FILES = (".whl", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz") + (
+    ".tar.xz",
+    ".txz",
+    ".tlz",
+    ".tar.lz",
+    ".tar.lzma",
 )
+# How pip finds that a file is in another encoding (PEP 263).
+_CODING = re.compile(rb"coding[:=]\s*([-\w.]+)")
+_UTF8 = (b"utf-8", b"utf8", b"ascii", b"us-ascii")
 # What the tools say if the lockfile does not fit the manifest.
 _MISMATCH = re.compile(
     r"needs to be updated|`--locked` was provided|Unable to find lockfile"
@@ -398,14 +432,136 @@ _READERS = {
 }
 
 
+# --- Requirements files -------------------------------------------------------
+
+
+def _without_comment(line: str) -> str:
+    at = line.find("#")
+    while at > 0 and not line[at - 1].isspace():
+        at = line.find("#", at + 1)
+    return (line if at < 0 else line[:at]).strip()
+
+
+def _lines(text: str) -> Iterator[tuple[int, str]]:
+    """Yield the lines as pip joins them, without comments, with their numbers."""
+    first = 0
+    parts: list[str] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not (line or parts):
+            continue
+        comment = line.lstrip().startswith("#")
+        if line.endswith("\\") and not comment:
+            first = first or number
+            parts.append(line.strip("\\"))
+            continue
+        parts.append(" " + line if comment else line)
+        yield first or number, _without_comment("".join(parts))
+        first, parts = 0, []
+    if parts:
+        yield first, _without_comment("".join(parts))
+
+
+def _takes_a_wheel(requirement: str) -> bool:
+    """Tell whether pip gets this from an index or as a wheel, never as source."""
+    if "${" in requirement:  # pip puts in what the variable holds
+        return False
+    # As pip does it: an address may hold ";", so its marker starts at "; ".
+    scheme = requirement.split(":", 1)[0].lower()
+    mark = "; " if scheme in ("http", "https", "file", "ftp") else ";"
+    wanted = requirement.split(mark, 1)[0].strip()
+    address = _ADDRESSED.fullmatch(wanted)
+    if address:
+        try:
+            path = unquote(urlsplit(address[1]).path)
+        except ValueError:
+            return False
+        stem, suffix = posixpath.splitext(posixpath.basename(path.rstrip("/")))
+        return suffix == ".whl" and not stem.lower().endswith(".tar")
+    if not _NAMED.fullmatch(wanted):
+        return False
+    return not wanted.split("[", 1)[0].strip().lower().endswith(_PIP_FILES)
+
+
+def _of_line(line: str, refuse: Callable[[str], contract.CabinError]) -> Iterator[str]:
+    """Check one line of a requirements file; yield what it includes."""
+    words = line.split(" ")  # pip parts a requirement from its options like this
+    start = next(
+        (at for at, word in enumerate(words) if word.startswith("-")), len(words)
+    )
+    requirement = " ".join(words[:start]).strip()
+    if requirement and not _takes_a_wheel(requirement):
+        raise refuse(
+            "names neither a package of an index nor a wheel at an https address, "
+            "so pip could build it from source"
+        )
+    options = " ".join(words[start:])
+    if set("\"'\\") & set(options):
+        raise refuse("has quotes or a backslash in its options")
+    rest = iter(options.split())
+    for word in rest:
+        if word.startswith("--"):
+            name, equals, value = word.partition("=")
+            given = bool(equals)
+        else:
+            name, value = word[:2], word[2:]
+            given = bool(value)
+        if name in _FLAGS and not given:
+            continue
+        if name in _VALUED and not given:
+            value = next(rest, "")
+        if name not in _VALUED or not (given or value):
+            raise refuse("has an option of pip that cabin1 does not allow")
+        if name == "--only-binary" and (":none:" in value or "${" in value):
+            raise refuse("turns off that only wheels are installed")
+        if name in _INCLUDES:
+            if ":" in value or "${" in value or not value.endswith(_INCLUDABLE):
+                raise refuse(
+                    "includes something else than a requirements file of the "
+                    "project, which ends in .txt or .in"
+                )
+            yield value
+
+
+def _includes(path: str, data: bytes) -> Iterator[str]:
+    """Check a requirements file that pip reads; yield the files that it includes.
+
+    What is refused is named by its line only: it may hold a credential, and the
+    files are not scanned for those yet.
+    """
+    if len(data) > _REQUIREMENTS_BYTES:
+        raise _refused(
+            f"{path} is larger than {_REQUIREMENTS_BYTES // 1024**2} MiB, the most "
+            "for a requirements file."
+        )
+    data = data.removeprefix(codecs.BOM_UTF8)
+    declared = [
+        found[1].lower()
+        for line in data.split(b"\n", 2)[:2]
+        if line.startswith(b"#") and (found := _CODING.search(line))
+    ]
+    try:
+        if not set(declared) <= set(_UTF8):
+            raise ValueError("another encoding")
+        text = data.decode("utf-8")
+    except ValueError as error:
+        raise _refused(
+            f"{path} is not in UTF-8, so what pip would read in it cannot be checked."
+        ) from error
+    for number, line in _lines(text):
+
+        def refuse(why: str, number: int = number) -> contract.CabinError:
+            return _refused(f"Line {number} of {path} {why}.")
+
+        yield from _of_line(line, refuse)
+
+
 def _named_by(path: str, role: str, data: bytes, project: str) -> _Wanted:
     """Return the files that a dependency file names."""
     wanted = _Wanted({}, {})
     folder = posixpath.dirname(path)
     if role == "requirements":
-        for name in _INCLUDE.findall(data.decode("utf-8", "replace")):
-            if "://" not in name and "$" not in name:
-                wanted.files[_join(folder, name)] = "requirements"
+        for name in _includes(path, data):
+            wanted.files[_join(folder, name)] = "requirements"
     elif role in _READERS:
         _READERS[role](_parsed(path, data, project), folder, wanted)
     return wanted
@@ -468,8 +624,7 @@ def _locked_names(manager: str, files: Mapping[str, bytes]) -> set[str]:
     data = files.get(_lockfile(manager, files))
     if data is None:
         return set()
-    listed = lockfile.changes(manager, None, data)["added"]
-    return {entry.split(" ", 1)[0] for entry in listed}
+    return lockfile.locked_names(manager, data)
 
 
 def _upgraded(managers: list[str], name: str, files: Mapping[str, bytes]) -> list[str]:
@@ -557,6 +712,7 @@ class _Install:
         started = record["started_awake"] or contract.clock().awake()
         self.deadline = contract.Deadline(started + record["timeout_s"])
         self.guard: watchdog.Guard | None = None
+        self.unconfirmed = False  # ``sbx create`` may still make the sandbox
         self.stage = ""
         self.staged = self.replacing = False
 
@@ -687,6 +843,9 @@ class _Install:
                 role = wanted.files.get(path) or _MANIFESTS.get(
                     posixpath.basename(path), "plain"
                 )
+                # uv reads no requirements file: what one names is not copied.
+                if role == "requirements" and ("uv.lock" in {*found, *files}):
+                    role = "plain"
                 named = _named_by(path, role, data, self.project)
                 more.files.update(named.files)
                 more.patterns.update(named.patterns)
@@ -708,10 +867,12 @@ class _Install:
         self.check()  # the watchdog has looked at the policy
         operation.step("create")
         self.guard.creating()
+        self.unconfirmed = True
         create.create_sandbox(
             self.ctx, self.name, self.project, contract.SandboxKind.INSTALL
         )
         self.guard.created()
+        self.unconfirmed = False
 
     def add_rules(self, plan: _Plan) -> None:
         """Allow reading the registries and nothing else; block kit rules."""
@@ -921,7 +1082,9 @@ class _Install:
         if self.guard is None:
             return
         try:
-            problem = watchdog.discard(self.ctx, self.client, self.name)
+            problem = watchdog.discard(
+                self.ctx, self.client, self.name, made=not self.unconfirmed
+            )
         except contract.CabinError as error:
             problem = (
                 f"Install sandbox {self.name} was not deleted: {error.message} It is "

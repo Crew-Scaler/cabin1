@@ -1380,6 +1380,26 @@ class RecoveryPointTest(WorkerCase):
         """Nor what could not be checked."""
         self.not_after_a_check("error")
 
+    def test_after_an_install_job(self) -> None:
+        """An install is a job as well (design 10 "When", D-15)."""
+        self.ctx = self.context(WORK)
+        record = worker.start(
+            self.ctx,
+            PROJECT,
+            contract.JobKind.INSTALL,
+            timeout_s=3600,
+            task="good",
+            data={"wanted": 1},
+        )
+        done = self.ended(record)
+        self.assertEqual(done["state"], "succeeded")
+        points = self.world.events("recovery-point")
+        self.assertEqual([p["project"] for p in points], [PROJECT])
+        self.assertLess(
+            self.world.names().index("released"),
+            self.world.names().index("recovery-point"),
+        )
+
     def test_not_after_another_kind_of_job(self) -> None:
         """A backup job must not lead to the next one."""
         self.ended(self.start_task("good"))

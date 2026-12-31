@@ -33,6 +33,7 @@ from unittest import mock
 from kit import common
 from kit import env as kit_env
 from kit import fakesbx, jsoncheck, processes
+from kit.clock import OffsetClock
 
 from cabin1 import contract, state
 
@@ -196,6 +197,7 @@ def _tool(data: Path, boxes: Path, name: str, box: Path, words: list[str]) -> in
         "box": name,
         "argv": words,
         "files": _tree(box),
+        "at": time.monotonic(),
         "image": image,
         "allowed": sorted(
             resource
@@ -278,10 +280,28 @@ def _guest(
     return 0
 
 
+def _add_kit_rules(data: Path, boxes: Path, name: str) -> None:
+    """Add the allow rules that a kit ships with the sandbox, if told to."""
+    with fakesbx._state(data) as held:  # pylint: disable=protected-access
+        for resource in _control(boxes).get("kit", []):
+            rule = fakesbx._rule(  # pylint: disable=protected-access
+                name, resource, "allow", "network"
+            )
+            rule["provenance"] = {"created_via": "kit"}
+            if not any(
+                r.get("sandbox_id") == name and r["provenance"] == rule["provenance"]
+                for r in held["rules"]
+                if r["resources"] == [resource]
+            ):
+                held["rules"].append(rule)
+
+
 def guest_main(data: str, boxes: str, argv: list[str]) -> int:
     """Run as sbx."""
     # pylint: disable=protected-access  # the parts of the replaced sbx
     words, flags, inner = fakesbx._parse(argv)
+    if words[:2] == ["policy", "allow"]:
+        _add_kit_rules(Path(data), Path(boxes), flags["--sandbox"])
     if words[:1] != ["exec"] or fakesbx.violations(argv):
         return fakesbx.main(data, argv)
     folder = Path(data)
@@ -482,6 +502,147 @@ class InstallCase(unittest.TestCase):
         self.assertEqual(_tree(self.host.project / "node_modules"), ["old"])
 
 
+# --- Requirements files ---------------------------------------------------------
+
+HASH = " --hash=sha256:" + "0" * 64
+
+
+def _named(text: str | bytes) -> Any:
+    """Read a requirements file as the export does."""
+    # pylint: disable-next=import-outside-toplevel
+    from cabin1 import install
+
+    data = text.encode() if isinstance(text, str) else text
+    # pylint: disable-next=protected-access
+    return install._named_by("requirements.txt", "requirements", data, PROJECT)
+
+
+class RequirementsTest(unittest.TestCase):
+    """A requirements file cannot hang cabin1 or make pip build (design 4, 8)."""
+
+    def refused(self, text: str | bytes, line: int | None = None) -> str:
+        """Expect exit code 8 and return the message."""
+        with self.assertRaises(contract.CabinError) as caught:
+            _named(text)
+        self.assertEqual(caught.exception.code, contract.Exit.REFUSED)
+        message = caught.exception.message
+        self.assertIn("requirements.txt", message)
+        if line:
+            self.assertIn(f"Line {line} ", message)
+        return message
+
+    def test_blank_lines_take_little_time(self) -> None:
+        """Many empty lines or spaces are read at once."""
+        for text in ("\n" * 100_000, " \n" * 60_000, " " * 200_000, "\t\n" * 60_000):
+            with self.subTest(start=text[:2]):
+                started = time.monotonic()
+                self.assertEqual(_named(text).files, {})
+                self.assertLess(time.monotonic() - started, 3)
+
+    def test_size_limit(self) -> None:
+        """A file of many megabytes is not read line by line."""
+        self.assertIn("larger", self.refused("# x\n" * (2 * 1024 * 1024)))
+
+    def test_options_that_let_pip_build(self) -> None:
+        """``--no-binary`` in every spelling that pip takes, and its like."""
+        cases = (
+            "--no-binary :all:",
+            "--no-binary=:all:",
+            "--no-binary=idna",
+            "--no-bin :all:",
+            "--pre --no-binary :all:",
+            "--pre\t--no-binary=:all:",
+            '--pre "--no-binary=:all:"',
+            "--no-bin\\\nary :all:",
+            f"idna==3.10{HASH} --no-binary :all:",
+            "--only-binary :none:",
+            "--only-binary=:all:,:none:",
+            "--${PIP_UPLOADED_PRIOR_TO} x",
+            "-e .",
+            "--editable=./libs/lib",
+            "--global-option=x",
+            "--use-feature=fast-deps",
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                self.refused(f"idna==3.10{HASH}\n{case}\n", line=2)
+
+    def test_another_encoding(self) -> None:
+        """pip would read another text than cabin1 checks."""
+        hidden = "+AC0ALQ-no-binary :all:\n"
+        self.refused(f"# -*- coding: utf-7 -*-\n{hidden}")
+        self.refused("--pre\n".encode("utf-16"))
+        self.refused(b"idna==3.10 # \xff\n")
+
+    def test_sources_given_directly(self) -> None:
+        """A source archive, folder or repository is built; only wheels pass."""
+        url = "https://files.pythonhosted.org/packages/ab/idna-3.10"
+        cases = (
+            f"{url}.tar.gz{HASH}",
+            f"{url}.zip",
+            f"idna @ {url}.tar.gz{HASH}",
+            f"idna@{url}.tar.bz2",
+            f"{url}.tar.gz#egg=idna",
+            f"{url}.tar.gz?name=x.whl",
+            f"{url}.tar.gz#x.whl",
+            f"idna @ {url}.tar.gz ; python_version > '3'",
+            "git+https://github.com/x/y@main",
+            "idna @ git+https://github.com/x/y",
+            ".",
+            "./libs/lib",
+            "libs/lib",
+            "idna-3.10.tar.gz",
+            "idna-3.10.tar.gz[extra]",
+            "file:///home/agent/x.whl",
+            "idna @ file:///home/agent/x.tar.gz",
+            "idna==3.10 ${HOME}",
+            "${HOME}",
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                self.refused(f"{case}\n", line=1)
+
+    def test_only_requirements_files_are_included(self) -> None:
+        """``-r`` and ``-c`` cannot name other files of the project."""
+        cases = (
+            "-r src/private.py",
+            "-rapp.py",
+            "-c .env",
+            "--requirement=.venv/pip.conf",
+            "--constraint settings.toml",
+            "-r https://files.pythonhosted.org/base.txt",
+            "-r file:///etc/base.txt",
+            "-r ${HOME}/base.txt",
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                self.refused(f"{case}\n", line=1)
+
+    def test_what_is_usual(self) -> None:
+        """Hashes over several lines, markers, extras, wheels and includes."""
+        wheel = "https://files.pythonhosted.org/packages/ab/idna-3.10-py3-none-any.whl"
+        text = (
+            "#\n# This file is autogenerated by pip-compile\n#\n"
+            "--index-url https://pypi.org/simple\n"
+            "--extra-index-url=https://pypi.org/simple\n"
+            "--trusted-host pypi.org\n"
+            "--require-hashes\n--only-binary :all:\n--prefer-binary\n"
+            "-r requirements/base.txt  # the base\n"
+            "-cconstraints.in\n"
+            "idna==3.10 \\\n    --hash=sha256:" + "0" * 64 + " \\\n"
+            f"   {HASH}\n    # via\n"
+            f'requests[socks, security] >= 2.0, < 3 ; python_version >= "3.9"{HASH}\n'
+            f"zope.interface==7.0;sys_platform != 'win32'{HASH}\n"
+            f"{wheel}{HASH}\n"
+            f"idna @ {wheel}#sha256=00{HASH}\n"
+            "local==1.0+cpu\nepoch==1!2.0\nbare\n"
+        )
+        self.assertEqual(
+            _named(text).files,
+            {"requirements/base.txt": "requirements", "constraints.in": "requirements"},
+        )
+
+
 # --- What needs no dependency ---------------------------------------------------
 
 
@@ -642,6 +803,103 @@ class DependencyFileTest(InstallCase):
         self.refused(code=6)
 
 
+class RequirementsFileTest(InstallCase):
+    """What a requirements file asks for, on the way to the install sandbox."""
+
+    def test_source_builds_are_refused(self) -> None:
+        """Exit code 8 before an install sandbox exists."""
+        line = "idna==3.10 --hash=sha256:" + "0" * 64 + "\n"
+        for files in (
+            {"requirements.txt": "--no-binary :all:\n" + line},
+            {**PIP_FILES, "requirements/base.txt": "--no-binary :all:\n" + line},
+            {**PIP_FILES, "requirements.txt": "-r app.py\n"},
+        ):
+            with self.subTest(files=files["requirements.txt"]):
+                host = self.make_host()
+                host.files(files)
+                result = host.env.run(*INSTALL)
+                data = jsoncheck.check(result.stdout, result.code)
+                self.assertEqual(result.code, 8, data)
+                self.assertEqual(data["next"], "ask_owner")
+                self.assertEqual(host.calls("create"), [])
+
+    def test_uv_does_not_read_them(self) -> None:
+        """A uv project installs; nothing that requirements.txt names is copied."""
+        text = "-e .\n-r main.py\n"
+        self.host.files({**UV_FILES, "requirements.txt": text})
+        self.host.control(uv={"code": 1, "stderr": "boom\n"})
+        self.install(code=6)
+        (tool,) = self.host.tools()
+        self.assertNotIn("main.py", tool["files"])
+        self.assert_clean()
+
+
+class RuleTest(InstallCase):
+    """The rules of the install sandbox are those of cabin1 (design 8)."""
+
+    def test_kit_rule_is_denied(self) -> None:
+        """A kit allow rule is blocked with a deny rule before the download."""
+        self.host.files(NPM_FILES)
+        self.host.control(
+            kit=["kit.example.com:443"], npm={"code": 1, "stderr": "boom\n"}
+        )
+        self.install(code=6)
+        denied = [
+            argv
+            for argv in self.host.calls("policy")
+            if argv[1] == "deny" and "kit.example.com:443" in argv
+        ]
+        self.assertEqual(len(denied), 1)
+        self.assert_clean()
+
+    def test_kit_rule_for_a_registry(self) -> None:
+        """It would allow more than reading; nothing is downloaded."""
+        self.host.files(NPM_FILES)
+        self.host.control(
+            kit=["registry.npmjs.org:443"], npm={"code": 1, "stderr": "boom\n"}
+        )
+        data = self.install(code=8)
+        self.assertIn("kit", data["message"])
+        self.assertEqual(self.host.tools(), [])
+        self.assert_clean()
+
+    def test_rules_are_checked_before_the_download(self) -> None:
+        """A rule that cabin1 did not add stops the install itself (T-87).
+
+        The step is run alone: in a whole install the watchdog sees it too.
+        """
+        # pylint: disable-next=import-outside-toplevel
+        from cabin1 import install
+
+        name = f"{SANDBOX}.install-abc123"
+        clock = OffsetClock(self.host.env.clock.path)
+        for patch in (
+            mock.patch.dict(os.environ, self.host.env.environ(), clear=True),
+            mock.patch.object(contract, "state_root", lambda: self.host.env.state),
+            mock.patch.object(contract, "CLOCK", clock),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.fake.add_sandbox(name, image_digest=contract.image_pin().digest)
+        ctx = contract.Context(contract.discover().get("install"), {})
+        record: Any = {
+            "project": PROJECT,
+            "id": "20261230000000-0000abcd",
+            "started_awake": None,
+            "timeout_s": 600,
+        }
+        # pylint: disable-next=protected-access
+        run = install._Install(ctx, record)
+        run.name = name
+        plan = install._Plan(("npm",), (), None)  # pylint: disable=protected-access
+        run.add_rules(plan)  # as cabin1 makes it, it passes
+        self.fake.add_rule(name, "example.com:443")
+        with self.assertRaises(contract.CabinError) as caught:
+            run.add_rules(plan)
+        self.assertEqual(caught.exception.code, contract.Exit.REFUSED)
+        self.assertIn("rule that cabin1 did not add", caught.exception.message)
+
+
 class FailureTest(InstallCase):
     """An install that fails leaves the previous packages and no sandbox."""
 
@@ -658,6 +916,31 @@ class FailureTest(InstallCase):
         self.assert_old_packages()
         self.assert_clean()
         self.assertIsNone(self.host.record()["last_install"])
+
+    def test_waits_between_the_tries_grow(self) -> None:
+        """Each wait after a network error is longer than the last (design 8)."""
+        self.host.configure(sbx_retry_wait_s=1)
+        self.host.files(NPM_FILES)
+        self.host.control(npm={"code": 1, "stderr": "npm error code ETIMEDOUT\n"})
+        self.install(code=10)
+        times = [tool["at"] for tool in self.host.tools()]
+        waits = [later - earlier for earlier, later in zip(times, times[1:])]
+        self.assertEqual(len(waits), 3)
+        for wait, least in zip(waits, (1, 2, 4)):
+            self.assertGreaterEqual(wait, least, waits)
+
+    def test_create_that_is_not_confirmed(self) -> None:
+        """A sandbox that appears after the install ended is deleted (design 11)."""
+        self.host.files(NPM_FILES)
+        self.fake.on("create", exit=1, stderr="error: boom\n")
+        self.install(code=10)
+        first = self.host.calls("create")[0]
+        name = first[first.index("--name") + 1]
+        kept = self.host.env.state / "projects" / PROJECT / "installs" / f"{name}.json"
+        self.host.wait_for(kept.is_file, 10)
+        self.fake.add_sandbox(name)  # the daemon was still working
+        self.host.wait_for(lambda: not self.host.installs(), 15)
+        self.assert_clean()
 
     def test_lockfile_does_not_match(self) -> None:
         """The error names ``--update-lockfile``."""
@@ -933,7 +1216,9 @@ class WatchedTest(Waiting):
         self.host.env.clock.advance(3601)
         self.ends(running, 7)
         self.assert_gone()
-        self.assertEqual(self.host.records("jobs")[-1]["state"], "timed_out")
+        # The backup of the recovery point is a job as well, and a later one.
+        jobs = [j for j in self.host.records("jobs") if j["kind"] == "install"]
+        self.assertEqual(jobs[-1]["state"], "timed_out")
 
     def test_worker_killed(self) -> None:
         """The watchdog deletes the sandbox; the next command recovers."""
@@ -1116,6 +1401,29 @@ class SuccessTest(InstallCase):
         self.assertEqual(json.loads(found.read_text("utf-8"))["version"], "2.1.0")
         self.assert_clean()
 
+    def test_recovery_point(self) -> None:
+        """An install is a job: a backup is made when it ends (design 10, D-15)."""
+        self.host.files({k: v for k, v in UV_FILES.items() if k != "uv.lock"})
+        self.install("--update-lockfile")
+        self.host.env.settle()
+        kinds = [job["kind"] for job in self.host.records("jobs")]
+        self.assertEqual(sorted(kinds), ["backup", "install"])
+        self.assertEqual(self.fake.sandboxes()[SANDBOX]["status"], "stopped")
+
+    def test_upgrade_finds_a_package_of_a_long_lockfile(self) -> None:
+        """What is listed is capped; what is looked up is not."""
+        # pylint: disable-next=import-outside-toplevel
+        from cabin1 import install
+
+        packages = {
+            f"node_modules/package-{n:06}": {"version": "1.0.0"} for n in range(20_000)
+        }
+        lock = json.dumps({"lockfileVersion": 3, "packages": packages}).encode()
+        files = {"package-lock.json": lock}
+        # pylint: disable-next=protected-access
+        found = install._upgraded(["uv", "npm"], "package-019999", files)
+        self.assertEqual(found, ["npm"])
+
     def test_upgrade_of_an_unknown_package(self) -> None:
         """With two package managers, one of them has to have the package."""
         self.host.files({**UV_FILES, **NPM_FILES})
@@ -1147,6 +1455,9 @@ class InterruptionTest(InstallCase):
     def test_every_step(self) -> None:
         """The same end result as without an interruption."""
         # pylint: disable-next=import-outside-toplevel
+        from test_execute import recent_backup
+
+        # pylint: disable-next=import-outside-toplevel
         from cabin1 import install
 
         (command,) = install.COMMANDS
@@ -1155,6 +1466,7 @@ class InterruptionTest(InstallCase):
         def make() -> kit_env.Env:
             host = self.make_host()
             host.files(NPM_FILES)
+            recent_backup(host.env)  # the steps of a recovery point are not these
             hosts[host.env.root] = host
             return host.env
 

@@ -74,11 +74,15 @@ def forget_verdict(project: str, job_id: str) -> None:
     state.delete_record(_verdict_path(project, job_id))
 
 
-def discard(ctx: contract.Context, client: sbx.Sbx, name: str) -> str | None:
+def discard(
+    ctx: contract.Context, client: sbx.Sbx, name: str, *, made: bool = True
+) -> str | None:
     """Delete an install sandbox; return the problem if it is still there.
 
     It is never started. One that cannot be deleted is stopped, loses its allow
-    rules and gets a deny rule, and its name stays for later commands.
+    rules and gets a deny rule, and its name stays for later commands. Without
+    ``made`` the create of the sandbox was not confirmed: the name also stays if
+    nothing is listed, as the sandbox may still appear.
     """
     if operations.sandbox_entry(client, name) is not None:
         # One way to remove a leftover, for the watchdog, install and recovery.
@@ -86,6 +90,9 @@ def discard(ctx: contract.Context, client: sbx.Sbx, name: str) -> str | None:
         said = recovery._delete_leftover(ctx, client, name)
         if operations.sandbox_entry(client, name) is not None:
             return said
+    elif not made:
+        operations.keep_name(ctx, name)  # again, if a command has dropped it
+        return None
     state.delete_record(operations.kept_file(name))
     return None
 
@@ -283,12 +290,13 @@ class _Watch:
         try:
             if operations.sandbox_entry(self.client, self.name) is not None:
                 self.seen = True
-            return discard(self.ctx, self.client, self.name) is None
+            made = self.seen or self.created or not self.creating
+            return discard(self.ctx, self.client, self.name, made=made) is None
         except contract.CabinError:
             return False  # tried again; the kept name is there for later commands
 
-    def watch(self) -> bool:
-        """Watch until the worker ends or is gone; True if it is gone."""
+    def watch(self) -> None:
+        """Watch until the worker ends or is gone."""
         retry = contract.Deadline.after(0)
         while True:
             words, closed = self._words()
@@ -296,10 +304,8 @@ class _Watch:
             if "created" in words:
                 self.created = True
                 self.next_check = retry = contract.Deadline.after(0)
-            if "end" in words:
-                return False
-            if closed:
-                return True
+            if "end" in words or closed:
+                return
             if not self.over and (self.deadline.expired() or self._job_over()):
                 self.over = True
             if not self.over and self.next_check.expired():
@@ -311,7 +317,8 @@ class _Watch:
     def clear(self, orphan: bool) -> None:
         """Delete the sandbox, with growing waits; give up after a while.
 
-        After an ``orphan`` create, the sandbox may still appear.
+        After an ``orphan`` create, the sandbox may still appear; its name is
+        kept until it was seen.
         """
         give_up = contract.Deadline.after(self.limits.stop_timeout_s)
         appears_by = contract.Deadline.after(self.limits.create_timeout_s)
@@ -327,15 +334,15 @@ class _Watch:
 
     def run(self) -> None:
         """Watch, then delete; delete also if the watching fails."""
-        orphan = False
         try:
             self.check()
             sys.stdout.buffer.write(_READY)
             sys.stdout.buffer.flush()
-            gone = self.watch()
-            orphan = gone and self.creating and not self.created
+            self.watch()
         finally:
-            self.clear(orphan)
+            # A create that was not confirmed may still make the sandbox, also
+            # after the install has ended.
+            self.clear(self.creating and not self.created)
 
 
 def main(argv: list[str]) -> int:

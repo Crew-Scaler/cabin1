@@ -45,9 +45,13 @@ _NAMES = {
 _NPM_FLAGS = ("--package-lock-only", "--ignore-scripts", "--audit=false")
 # The lockfile that npm has written.
 _NPM_READ = "cat npm-shrinkwrap.json 2>/dev/null || cat package-lock.json"
+# What ``changes`` lists is returned and written to the audit log, and comes from
+# a sandbox (design 4): the most for one entry and for one of its lists.
+_ENTRY_CHARS = 512
+_LIST_CHARS = 128 * 1024
 # A pinned line of a requirements file.
 _PINNED = re.compile(
-    r"^[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)[ \t]*(?:\[[^\]\n]*\])?[ \t]*=="
+    r"^[ \t]*([A-Za-z0-9][A-Za-z0-9._-]*)[ \t]*(?:\[[^\]\n]*\][ \t]*)?=="
     r"[ \t]*([^\s;#\\]+)",
     re.MULTILINE,
 )
@@ -297,18 +301,42 @@ def _listed(versions: _Versions, name: str) -> str:
     return ", ".join(sorted(versions[name]))
 
 
+def _capped(entries: list[str]) -> list[str]:
+    """Cut long entries and a long list; its last line says what is left out."""
+    shown: list[str] = []
+    size = 0
+    for entry in entries:
+        if len(entry) > _ENTRY_CHARS:
+            entry = entry[:_ENTRY_CHARS] + "..."
+        size += len(entry)
+        if size > _LIST_CHARS:
+            shown.append(f"{len(entries) - len(shown)} more are not listed")
+            break
+        shown.append(entry)
+    return shown
+
+
+def locked_names(manager: str, data: bytes) -> set[str]:
+    """Return the names of all packages of a lockfile."""
+    return set(_versions(manager, data, "new"))
+
+
 def changes(manager: str, old: bytes | None, new: bytes) -> dict[str, list[str]]:
-    """Return the versions under ``added``, ``changed`` and ``removed``."""
+    """Return the versions under ``added``, ``changed`` and ``removed``.
+
+    A list that is too long for a result is cut and says so.
+    """
     before = {} if old is None else _versions(manager, old, "old")
     after = _versions(manager, new, "new")
+    added = [f"{n} {_listed(after, n)}" for n in sorted(set(after) - set(before))]
+    changed = [
+        f"{n} {_listed(before, n)} -> {_listed(after, n)}"
+        for n in sorted(set(before) & set(after))
+        if before[n] != after[n]
+    ]
+    removed = [f"{n} {_listed(before, n)}" for n in sorted(set(before) - set(after))]
     return {
-        "added": [f"{n} {_listed(after, n)}" for n in sorted(set(after) - set(before))],
-        "changed": [
-            f"{n} {_listed(before, n)} -> {_listed(after, n)}"
-            for n in sorted(set(before) & set(after))
-            if before[n] != after[n]
-        ],
-        "removed": [
-            f"{n} {_listed(before, n)}" for n in sorted(set(before) - set(after))
-        ],
+        "added": _capped(added),
+        "changed": _capped(changed),
+        "removed": _capped(removed),
     }

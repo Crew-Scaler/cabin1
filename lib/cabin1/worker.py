@@ -473,7 +473,7 @@ class _Worker:
             ):
                 self._work(task, wait_s)
             self._settle(wait_s)
-            if self.kind is contract.JobKind.RUN:
+            if self.kind in (contract.JobKind.RUN, contract.JobKind.INSTALL):
                 self._recovery_point()
 
     def _work(self, task: Task | None, wait_s: float) -> None:
@@ -858,12 +858,34 @@ class _Worker:
         if self.unchecked or self.record["state"] == contract.JobState.CANCELLED.value:
             return
         seen = len(self.ctx.warnings)
+        records = set(self.path.parent.glob("*.json"))
         execute.recovery_point(self.ctx, self.project)
+        started = set(self.path.parent.glob("*.json")) - records
+        if started and self.kind is contract.JobKind.INSTALL:
+            self._stop_again()
         if new := self.ctx.warnings[seen:]:
             # The job has ended; its record is where this can still be told.
             data = self.record["data"]
             data["warnings"] = [*data.get("warnings", []), *new]
             state.write_record(self.path, self.record)
+
+    def _stop_again(self) -> None:
+        """Stop the sandbox once the recovery point of an install is made.
+
+        ``install`` leaves the project stopped, and the backup started it again.
+        """
+        try:
+            # This waits for the backup; alone, the sandbox is then stopped.
+            with operations.using(
+                self.ctx,
+                self.project,
+                contract.Lock.EXCLUSIVE,
+                self.limits.job_timeout_s,
+            ):
+                pass
+        except contract.CabinError as error:
+            if error.code is not contract.Exit.CONFLICT:  # busy: it is in use
+                self.ctx.warn(error.message)
 
 
 def main(argv: Sequence[str]) -> int:

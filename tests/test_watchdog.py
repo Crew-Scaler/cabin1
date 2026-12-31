@@ -16,6 +16,7 @@ from typing import Any
 from unittest import mock
 
 from kit import env as kit_env
+from kit import fakesbx
 from kit.clock import OffsetClock
 
 from cabin1 import contract, operations, sbx, state, watchdog
@@ -143,6 +144,46 @@ class EndTest(WatchdogCase):
         self.gone_within(15)
         self.assertEqual(guard.wait(30), 0)
 
+    def not_confirmed(self) -> watchdog.Guard:
+        """Return the watchdog of a create that did not say that it worked."""
+        ctx = contract.Context(contract.discover().get("install"), {})
+        operations.keep_name(ctx, INSTALL)  # as the worker does before it starts
+        guard = self.start()
+        guard.creating()
+        return guard
+
+    def appears_later(self, guard: watchdog.Guard) -> None:
+        """The name is kept, and what appears under it is deleted."""
+        time.sleep(1.5)
+        self.assertTrue(operations.kept_file(INSTALL).is_file())
+        self.assertTrue(guard.alive())
+        self.add_install()
+        self.gone_within(15)
+
+    def test_end_of_a_create_that_is_not_confirmed(self) -> None:
+        """``sbx create`` timed out on the host; the daemon may still work."""
+        guard = self.not_confirmed()
+        guard.end()
+        self.appears_later(guard)
+        self.assertEqual(guard.wait(30), 0)
+        self.assertFalse(operations.kept_file(INSTALL).exists())
+
+    def test_deadline_during_the_create(self) -> None:
+        """The name stays while the create runs, also past the deadline."""
+        guard = self.not_confirmed()
+        self.env.clock.advance(601)
+        self.appears_later(guard)
+        guard.end()
+        self.assertEqual(guard.wait(30), 0)
+
+    def test_create_that_makes_nothing(self) -> None:
+        """The watchdog gives up after a while and leaves the name."""
+        self.configure(create_timeout_s=3)
+        guard = self.not_confirmed()
+        guard.end()
+        self.assertEqual(guard.wait(30), 0)
+        self.assertTrue(operations.kept_file(INSTALL).is_file())
+
     def test_deadline(self) -> None:
         """Deleted when the deadline passes; host sleep does not count."""
         self.running()
@@ -195,6 +236,19 @@ class PolicyTest(WatchdogCase):
         """Exit code 8 (T-67, T-74)."""
         self.refused(lambda: self.fake.add_rule(None, "example.com:443"), 8)
         self.assertEqual(self.verdict().next, "ask_owner")
+
+    def test_no_deny_all(self) -> None:
+        """The global deny rule is gone while installing: exit code 8 (design 8)."""
+
+        def remove_deny_all() -> None:
+            # pylint: disable-next=protected-access  # as another program would
+            with fakesbx._state(self.fake.data) as held:
+                held["rules"] = [
+                    r for r in held["rules"] if r["name"] != "default-deny-all"
+                ]
+
+        self.refused(remove_deny_all, 8)
+        self.assertIn("deny-all", self.verdict().message)
 
     def test_rule_on_the_sandbox(self) -> None:
         """A rule that cabin1 did not add: exit code 8 (T-87)."""

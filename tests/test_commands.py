@@ -20,7 +20,7 @@ from cabin1 import contract
 REGISTRY = contract.discover()
 CORE = "doctor setup create exec cp run job stop repair status".split()
 # These make a recovery point when they end, if the newest backup is old.
-BACKS_UP = ("exec", "cp", "run")
+BACKS_UP = ("exec", "cp", "run", "install")
 
 
 def label(command: contract.Command) -> str:

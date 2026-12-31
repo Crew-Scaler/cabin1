@@ -10,6 +10,7 @@ import json
 import shutil
 import subprocess  # nosec B404  # reads files of the folder
 import tempfile
+import time
 import unittest
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -379,6 +380,34 @@ class ChangesTest(unittest.TestCase):
             lockfile.changes("uv", None, uv_lock({"a": "1"}).encode())["added"],
             ["a 1"],
         )
+
+    def test_long_versions_are_cut(self) -> None:
+        """A sandbox cannot fill the result with one entry (design 4)."""
+        new = uv_lock({"six": "9" * 1_000_000, "a" * 100_000: "1"}).encode()
+        found = lockfile.changes("uv", None, new)
+        self.assertEqual(len(found["added"]), 2)
+        for entry in found["added"]:
+            self.assertLess(len(entry), 600)
+            self.assertTrue(entry.endswith("..."), entry[-20:])
+
+    def test_long_lists_are_cut(self) -> None:
+        """Nor with many; the list says how many are not in it."""
+        many = {f"node_modules/package-{n:06}": "1.0.0" for n in range(20_000)}
+        lock, empty = npm_lock(many), npm_lock({})
+        for old, new, kind in ((empty, lock, "added"), (lock, empty, "removed")):
+            with self.subTest(kind=kind):
+                found = lockfile.changes("npm", old, new)[kind]
+                self.assertLess(len(json.dumps(found)), 200_000)
+                self.assertEqual(found[0], "package-000000 1.0.0")
+                left = 20_000 - (len(found) - 1)
+                self.assertEqual(found[-1], f"{left} more are not listed")
+
+    def test_many_spaces_take_little_time(self) -> None:
+        """A requirements line of spaces is read at once."""
+        data = b"six" + b" " * 60_000 + b"\nidna" + b" \t" * 30_000
+        started = time.monotonic()
+        self.assertEqual(lockfile.changes("pip", None, data)["added"], [])
+        self.assertLess(time.monotonic() - started, 3)
 
     def test_unreadable(self) -> None:
         """The old file is the project's, the new one comes from a sandbox."""
