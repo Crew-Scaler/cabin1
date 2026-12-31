@@ -495,32 +495,42 @@ done
     def test_t73_an_open_connection_ends_with_the_sandbox(self) -> None:
         """A download that still runs when the install sandbox is deleted.
 
-        It is seen on the host as a connection of sbx to the registry. sbx may
-        carry the download on a connection that the install opened before, so all
-        of them count. Without one, the test says that it was not run.
+        It is seen on the host as a connection of sbx to port 443 that received
+        at least what the sandbox got meanwhile. Other connections of sbx do not
+        count: idle ones to the registry stay in its pool for a while. Without
+        such a connection, the test says that it was not run.
         """
 
-        def connections(addresses: set[str]) -> set[str]:
+        def received() -> dict[str, int]:
             done = subprocess.run(  # nosec B603  # fixed read-only call
-                ["/usr/sbin/lsof", "-nP", "-a", "-iTCP", "-sTCP:ESTABLISHED"]
-                + ["-c", "sbx", "-c", "sandboxd", "-Fn"],
+                ["/usr/bin/nettop", "-L", "1", "-n", "-x", "-m", "tcp"]
+                + ["-J", "state,bytes_in"],
                 capture_output=True,
                 text=True,
                 timeout=60,
-                check=False,  # 1 if there is none
+                check=True,
             )
-            return {
-                line[1:]
-                for line in done.stdout.splitlines()
-                if line.startswith("n") and line.partition("->")[2] in addresses
-            }
+            found: dict[str, int] = {}
+            process = ""
+            for line in done.stdout.splitlines():
+                name, _, rest = line.partition(",")
+                if not name.startswith("tcp"):
+                    process = name.rpartition(".")[0]
+                    continue
+                state, _, count = rest.rstrip(",").partition(",")
+                if process in ("sbx", "sandboxd") and state == "Established":
+                    if name.endswith((":443", ".443")):
+                        found[name] = int(count or 0)
+            return found
 
-        download = (
-            "url=$(curl -sSf https://pypi.org/pypi/numpy/json | python3 -c "
+        address = (
+            "curl -sSf https://pypi.org/pypi/numpy/json | python3 -c "
             '\'import json, sys; print(max(json.load(sys.stdin)["urls"], '
-            'key=lambda item: item["size"])["url"])\')\n'
-            'setsid curl -s --limit-rate 8k -o /var/tmp/t73 "$url" '
-            ">/dev/null 2>&1 &\n"
+            'key=lambda item: item["size"])["url"])\' > /var/tmp/t73.url'
+        )
+        download = (
+            "setsid curl -s --limit-rate 8k -o /var/tmp/t73 "
+            '"$(cat /var/tmp/t73.url)" >/dev/null 2>&1 &\n'
             "sleep 4; stat -c %s /var/tmp/t73; sleep 4; stat -c %s /var/tmp/t73"
         )
         with Lab(self, "t-73", minutes=12) as lab:
@@ -529,15 +539,14 @@ done
             running = pause_install(lab, "t-73", "stream", "--update-lockfile")
             helper = install_sandbox(lab, "t-73")
             session = lab.host.hold(helper, 600)
-            found = socket.getaddrinfo(
-                "files.pythonhosted.org", 443, type=socket.SOCK_STREAM
-            )
-            addresses = {
-                f"[{ip}]:443" if ":" in ip else f"{ip}:443"
-                for ip in (str(item[4][0]) for item in found)
-            }
+            inside(lab, helper, address)
+            before = received()
             sizes = [int(size) for size in inside(lab, helper, download).split()]
-            carrying = connections(addresses)
+            carrying = {
+                name
+                for name, count in received().items()
+                if count - before.get(name, 0) >= sizes[1]
+            }
             finish(lab, running)
 
             self.assertGreater(sizes[1], sizes[0], "the download did not run")
@@ -547,14 +556,14 @@ done
             )
             if not carrying:
                 self.skipTest(
-                    "T-73 cannot be observed on this host: sbx had no connection to "
-                    "the registry while the install sandbox downloaded"
+                    "T-73 cannot be observed on this host: no connection of sbx "
+                    "received what the install sandbox downloaded"
                 )
             start = time.monotonic()
             lab.until(
-                lambda: not carrying & connections(addresses),
+                lambda: not carrying & received().keys(),
                 15,  # an idle connection stays in the pool of sbx for longer
-                "the connection to the registry ends",
+                "the connection that carried the download ends",
             )
             say(
                 f"The connection was gone {time.monotonic() - start:.0f} s after "
