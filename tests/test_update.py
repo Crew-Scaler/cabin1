@@ -7,6 +7,8 @@ it. Run with a cabin1 command line, this file is that process: the download,
 the host of ``test_remove``.
 """
 
+# The test process wraps ``setup._link`` to look at the moment before the link.
+# pylint: disable=protected-access
 from __future__ import annotations
 
 import hashlib
@@ -18,9 +20,11 @@ import subprocess  # nosec B404  # only the type of a result of a tool
 import sys
 import tarfile
 import unittest
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
+import test_remove
 from kit import env
 from test_remove import (
     FILES,
@@ -50,13 +54,46 @@ OLD, NEW = "0.56.0", "0.57.0"
 ARCHIVE = "DockerSandboxes-darwin.tar.gz"
 SUMS = "DockerSandboxes-darwin-arm64.build.json"
 FOREIGN = "other-1"
+OTHER = "t-2"  # a project made while an update goes on
 
 
 def cli(argv: list[str]) -> int:
-    """Run one cabin1 command with a local release."""
+    """Run one cabin1 command with a local release.
+
+    A file ``old-is-supported`` lowers the minimum version to the old one, so
+    that cabin1 works while there is an update. A file ``create-at-link`` makes
+    the update try ``create`` when it is about to link the new sbx, and keeps
+    the answer there.
+    """
     prepare_host()
     root = contract.state_root().parent
-    real = setup.run_tool
+    real, real_link, real_policy = setup.run_tool, setup._link, contract.load_policy
+    real_local = test_remove.local_run
+
+    def local_run(box: Path, name: str, *rest: Any, **options: Any) -> Any:
+        if name == contract.sandbox_name(OTHER):
+            name = NAME  # the test host runs scripts under one name only
+        return real_local(box, name, *rest, **options)
+
+    def load_policy() -> dict[str, Any]:
+        policy = real_policy()
+        if (root / "old-is-supported").exists():
+            policy["sbx"]["minimum_version"] = OLD
+        return policy
+
+    def link(target: Path, path: Path) -> None:
+        asked = root / "create-at-link"
+        if asked.exists() and path.name == "sbx":
+            command = [sys.executable, str(PROGRAM), "create", "--project", OTHER]
+            done = subprocess.run(  # nosec B603  # cabin1 under test
+                [*command, "--wait", "0"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            asked.write_text(done.stdout, "utf-8")
+        real_link(target, path)
 
     def fetch(url: str, target: Path) -> None:
         with open(root / "fetch.log", "a", encoding="utf-8") as log:
@@ -71,6 +108,9 @@ def cli(argv: list[str]) -> int:
 
     setattr(setup, "fetch", fetch)
     setattr(setup, "run_tool", run_tool)
+    setattr(setup, "_link", link)
+    setattr(contract, "load_policy", load_policy)
+    setattr(test_remove, "local_run", local_run)
     return contract.main(argv)
 
 
@@ -138,6 +178,19 @@ class UpdateCase(HostCase):
         self.assertEqual(self.linked(), app(self.made, OLD))
         store = self.made.root / "share/cabin1/sbx"
         self.assertEqual([p.name for p in store.iterdir()], [OLD])
+
+    def meanwhile(
+        self, step: str, change: Callable[[], object], code: int
+    ) -> dict[str, Any]:
+        """Update, make a change while it waits at ``step``; return the result."""
+        self.made.owner_present = True
+        running = self.made.start(*UPDATE, pause_at=step)
+        running.wait_until_paused()
+        change()
+        running.release()
+        result = running.finish(timeout=120)
+        self.assertEqual(result.code, code, result.stdout)
+        return result.data
 
 
 class UpdateTest(UpdateCase):
@@ -260,6 +313,87 @@ class UpdateTest(UpdateCase):
         self.owner(*UPDATE)
         self.assertEqual(sorted(p.name for p in store.iterdir()), [OLD, NEW])
         self.assertFalse((store / NEW / "partial").exists())
+
+    def test_project_created_during_download(self) -> None:
+        """Design 3: a project without a backup stops the update."""
+        (self.made.root / "old-is-supported").touch()
+
+        def create() -> None:
+            made = self.made.run("create", "--project", OTHER)
+            self.assertEqual(made.code, 0, made.stdout)
+
+        data = self.meanwhile("replace", create, code=5)
+        self.assertEqual((data["changed"], data["next"]), ("yes", "ask_owner"))
+        self.assertIn(OTHER, data["message"])
+        self.not_replaced()
+        data = self.owner(*UPDATE)
+        self.assertEqual(sorted(data["backups"]), [PROJECT, OTHER])
+        self.assertEqual(self.linked(), app(self.made, NEW))
+
+    def test_newer_version_installed_before(self) -> None:
+        """Design 3: never a downgrade, whatever the link runs now."""
+        for place in ("store", "record"):
+            with self.subTest(place=place):
+                made = self.make_env(owner=True)
+                make_project(made)
+                install(made)
+                if place == "store":
+                    (made.root / "share/cabin1/sbx/0.58.0").mkdir()
+                else:
+                    found = {"format": 1, "sbx": {"version": "0.58.0", "sha256": None}}
+                    path = made.state / "install.json"
+                    path.write_text(json.dumps(found), "utf-8")
+                data = run(made, *UPDATE, code=3)
+                self.assertEqual((data["changed"], data["next"]), ("no", "ask_owner"))
+                self.assertIn("never installs an older", data["message"])
+                self.assertEqual(
+                    Path(os.readlink(made.root / "bin/sbx")), app(made, OLD)
+                )
+                self.assertEqual(lines(made, "fetch.log"), [])
+
+    def test_doctor_after_the_update(self) -> None:
+        """Design 3: what ``doctor`` blocks is reported; no project is started."""
+        before: list[list[str]] = []
+
+        def turn_forwarding_on() -> None:
+            self.fake.set_setting("ssh.agentForwardingEnabled", "true")
+            before.extend(calls(self.made, "exec"))
+
+        data = self.meanwhile("verify", turn_forwarding_on, code=8)
+        self.assertEqual((data["changed"], data["next"]), ("yes", "ask_owner"))
+        self.assertIn("sbx was updated, but doctor reports", data["message"])
+        self.assertTrue(data["findings"])
+        self.assertEqual(calls(self.made, "exec"), before)
+        self.assertEqual(self.linked(), app(self.made, NEW))
+
+    def test_sandbox_started_during_download(self) -> None:
+        """Design 3: sbx is not replaced while a sandbox runs."""
+        self.fake.add_sandbox(FOREIGN, "stopped")
+
+        def start() -> None:
+            self.fake.set_sandbox(FOREIGN, status="running")
+            self.made.clock.advance(3600)  # no time is left to wait for it
+
+        data = self.meanwhile("replace", start, code=5)
+        self.assertIn("while a sandbox runs", data["message"])
+        self.not_replaced()
+
+    def test_no_sandbox_starts_during_the_replacement(self) -> None:
+        """Design 3: no sandbox is started while sbx is replaced."""
+        (self.made.root / "old-is-supported").touch()
+        (self.made.root / "create-at-link").touch()
+        self.owner(*UPDATE)
+        answer = (self.made.root / "create-at-link").read_text("utf-8")
+        self.assertEqual(json.loads(answer)["exit_code"], 5, answer)
+        self.assertNotIn(contract.sandbox_name(OTHER), self.fake.sandboxes())
+
+    def test_sandbox_appears_during_download(self) -> None:
+        """Design 3: the owner did not confirm a sandbox that appeared since."""
+        data = self.meanwhile(
+            "replace", lambda: self.fake.add_sandbox(FOREIGN, "stopped"), code=5
+        )
+        self.assertIn(f"not confirmed: {FOREIGN}", data["message"])
+        self.not_replaced()
 
     def test_interrupted(self) -> None:
         """The owner runs it again after a stop at any step."""

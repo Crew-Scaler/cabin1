@@ -189,9 +189,35 @@ def _nothing_runs(limits: contract.Limits, end: contract.Deadline) -> Any:
         held.__exit__(None, None, None)
 
 
+def _check_nothing_new(
+    ctx: contract.Context,
+    limits: contract.Limits,
+    held: list[str],
+    confirmed: list[str],
+) -> None:
+    """Require that nothing was made that has no backup and was not confirmed.
+
+    The caller has every running place, so nothing is made any more. ``held`` are
+    the projects that the update holds and backs up.
+    """
+    entries = sbx.Sbx(limits).ls()
+    projects = _projects(ctx)
+    made = sorted(set(projects) - set(held))
+    if made:
+        raise _in_use(
+            f"Projects were created meanwhile and have no backup: {', '.join(made)}; "
+            "run the update again."
+        )
+    new = sorted(set(_outside(projects, entries)) - set(confirmed))
+    if new:
+        raise _in_use(f"Sandboxes appeared that were not confirmed: {', '.join(new)}.")
+
+
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
 def _replace(
     ctx: contract.Context,
     release: setup.SbxRelease,
+    held: list[str],
     confirmed: list[str],
     limits: contract.Limits,
     end: contract.Deadline,
@@ -210,12 +236,7 @@ def _replace(
         ready.mkdir()
         os.rename(app, ready / release.app)
         with _nothing_runs(limits, end):
-            entries = sbx.Sbx(limits).ls()
-            new = sorted(set(_outside(_projects(ctx), entries)) - set(confirmed))
-            if new:
-                raise _in_use(
-                    f"Sandboxes appeared that were not confirmed: {', '.join(new)}."
-                )
+            _check_nothing_new(ctx, limits, held, confirmed)
             ctx.changing()
             # Left by a run that was cut off before the link: nothing uses it.
             if folder.exists():
@@ -287,7 +308,7 @@ def _update_all(
             if item:
                 backups[project] = item
         ctx.step("replace")
-        _replace(ctx, release, confirmed, limits, end)
+        _replace(ctx, release, projects, confirmed, limits, end)
         ctx.step("verify")
         checked = _verify(ctx, sorted(backups), limits, end)
     return backups, checked
