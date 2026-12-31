@@ -3,7 +3,7 @@
 Status: design draft, revision 15, 2026-12-31 (what the secret scan of `submit` refuses). Changes per revision are in [design-history.md](design-history.md). Phases 1 and 2 (Core and Data, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
 Scope: an interim stack on a macOS 14 or later host with Apple silicon, used until a dedicated host with stronger isolation is set up. Other platforms are added after testing.
 Runtime: local Docker Sandboxes (`sbx`) only. This revision replaces the earlier design based on hardened `runc` containers.
-Repository: `Crew-Scaler/cabin1` (public). This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
+cabin1 is open source. This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
 
 ## 1. Summary
 
