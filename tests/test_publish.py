@@ -627,6 +627,51 @@ class ExistingRepository(PublishCase):
         self.published_once()
 
 
+class UnprotectedDefaultBranch(PublishCase):
+    """Branch protection is optional; publish says when it sees none."""
+
+    def warnings_of_publish(self) -> list[str]:
+        """Publish and return the warnings that name the default branch."""
+        self.approve()
+        data = self.good()
+        self.published_once()
+        return [one for one in data["warnings"] if "default branch" in one]
+
+    def test_protected_gives_no_warning(self) -> None:
+        """A ruleset requires a pull request."""
+        self.assertEqual(self.warnings_of_publish(), [])
+
+    def test_no_rule(self) -> None:
+        """Warned, not refused; also for a default branch not called main."""
+        self.hub.default_branch = "trunk"
+        self.hub.rules = [{"type": "non_fast_forward"}]
+        found = self.warnings_of_publish()
+        self.assertEqual(len(found), 1)
+        self.assertIn("default branch trunk", found[0])
+
+    def test_rules_that_cannot_be_read(self) -> None:
+        """A private repository on a free plan answers 403; still published."""
+        self.hub.rules_status = 403
+        self.assertEqual(len(self.warnings_of_publish()), 1)
+
+    def test_the_repository_cannot_be_read(self) -> None:
+        """Publishing is done already; only the check is missing."""
+        self.approve()
+        send = self.hub.send
+
+        def fail(
+            method: str, path: str, token: str, body: bytes | None
+        ) -> github.Reply:
+            if path == f"/repos/{OWNER}/{NAME}":
+                return self.hub.reply(500, message="broken")
+            return send(method, path, token, body)
+
+        self.patch(github, "send", fail)
+        data = self.good()
+        self.published_once()
+        self.assertTrue([one for one in data["warnings"] if "could not" in one])
+
+
 class Different(PublishCase):
     """T-65: what was changed on the host or on GitHub."""
 

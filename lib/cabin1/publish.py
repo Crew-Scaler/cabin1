@@ -214,6 +214,25 @@ class _Work:
         self.ctx.did_change()
         return made
 
+    def warn_if_unprotected(self) -> None:
+        """Warn if the default branch is seen to have no rule (design 13).
+
+        Branch protection is optional, so nothing here stops publishing.
+        """
+        try:
+            name = self.hub.default_branch()
+        except contract.CabinError as error:
+            self.ctx.warn(
+                "cabin1 could not check the protection of the default branch: "
+                f"{error.message}"
+            )
+            return
+        if not self.hub.requires_pull_request(name):
+            self.ctx.warn(
+                f"cabin1 sees no ruleset that requires a pull request on the default "
+                f"branch {name}; `cabin1 setup branch-protection` can add one."
+            )
+
     def commit(self) -> str:
         """Return the approved commit on GitHub, made now if there is none."""
         wanted = self.approved
@@ -283,6 +302,7 @@ class _Work:
                     proposal.body,
                 )
             record.step("pull")
+        self.warn_if_unprotected()
         differences = [] if found is None else _edited(found, proposal)
         if differences:
             names = " and ".join(one["field"] for one in differences)

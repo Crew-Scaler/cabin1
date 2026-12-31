@@ -103,6 +103,10 @@ class ScriptedGitHub:
         self.answers: dict[str, github.Reply] = {}  # instead of doing a write
         self.wrong_tree = False
         self.sign_commits = True
+        self.default_branch = "main"
+        # The rules that rulesets set on the default branch.
+        self.rules: list[dict[str, Any]] = [{"type": "pull_request"}]
+        self.rules_status = 200  # 403 for a private repository on a free plan
         self._made = 0
 
     # --- Git -----------------------------------------------------------------
@@ -203,6 +207,8 @@ class ScriptedGitHub:
         if parts.path.startswith("/app/installations/"):
             return self._token()
         prefix = f"/repos/{OWNER}/{NAME}/"
+        if parts.path == prefix.rstrip("/") and token in self.tokens:
+            return self.reply(200, default_branch=self.default_branch)
         if not parts.path.startswith(prefix):
             return self.reply(404, message="Not Found")
         rest = parts.path.removeprefix(prefix)
@@ -238,6 +244,12 @@ class ScriptedGitHub:
 
     # pylint: disable-next=too-many-return-statements  # one for each path
     def _read(self, rest: str, query: dict[str, str]) -> github.Reply:
+        if rest.startswith("rules/branches/"):
+            if rest != f"rules/branches/{self.default_branch}":
+                return self.reply(200, [])
+            if self.rules_status != 200:
+                return self.reply(self.rules_status, message="Upgrade the plan")
+            return self.reply(200, self.rules)
         if rest.startswith("git/ref/heads/"):
             sha = self.branches().get(rest.removeprefix("git/ref/heads/"))
             if sha is None:

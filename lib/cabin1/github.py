@@ -546,6 +546,28 @@ class Repository:
         full = f"{self._root}/{path}"
         return _call("POST", full, self._token, payload, what=what)
 
+    def default_branch(self) -> str:
+        """Return the name of the default branch."""
+        found = _call("GET", self._root, self._token, what="read the repository")
+        name: str = _field(found, str, "default_branch")
+        return name
+
+    def requires_pull_request(self, branch: str) -> bool:
+        """Tell whether a ruleset is seen to require one on a branch.
+
+        False also where the rules cannot be read, as for a private repository
+        on a free plan. A branch protection rule of the older kind is not seen.
+        """
+        path = f"rules/branches/{urllib.parse.quote(branch)}"
+        try:
+            found = self._get(path, "read the branch rules")
+        except contract.CabinError:
+            return False
+        return isinstance(found, list) and any(
+            isinstance(rule, dict) and rule.get("type") == "pull_request"
+            for rule in found
+        )
+
     def tree_of(self, commit: str) -> str:
         """Return the tree of a commit."""
         found = self._get(f"git/commits/{commit}", "read the base commit")
