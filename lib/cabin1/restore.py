@@ -114,9 +114,16 @@ def _replace(
     old = record["sandbox_id"] if record else None
     with operations.operation(ctx, project, name, old) as operation:
         operation.note(backup=source["id"])  # before anything can prune it
-        operation.step("check")
-        operation.step("save-current")
-        saved = _save_current(ctx, client, project, source) if there else None
+        try:
+            operation.step("check")
+            operation.step("save-current")
+            saved = _save_current(ctx, client, project, source) if there else None
+        except contract.CabinError:
+            # Nothing was removed, so there is nothing to finish. Only this record
+            # goes: a normal end would drop those of interrupted restores too.
+            # pylint: disable-next=protected-access
+            operations._forget(project, operation.id)
+            raise
         operation.step("remove-old")
         if there:
             remove.remove_sandbox(ctx, name, old)

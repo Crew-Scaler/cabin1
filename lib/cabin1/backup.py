@@ -69,6 +69,9 @@ _SEED = "cabin1/seed.json"
 _SKIPPED = "cabin1/skipped.json"
 _FILES = "files"
 _SKIPPED_MOST = 16 * 1024**2
+# How much of the list of skipped paths, which the sandbox writes, is kept.
+_SKIPPED_KEPT = 1000
+_SKIPPED_NAME = 1024  # characters
 _GIB = 1024**3
 _BLOCK = 1024**2
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -291,6 +294,15 @@ def latest(project: str, warnings: list[str]) -> contract.BackupRecord | None:
     return found[-1] if found else None
 
 
+def age_s(created_at: str) -> int | None:
+    """Return the seconds since the time of a record; None if it is not one."""
+    try:
+        made = datetime.strptime(created_at, _TIME).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return max(0, int(contract.clock().now() - made.timestamp()))
+
+
 def _sum(path: Path) -> tuple[int, str]:
     """Return size and checksum of a file."""
     digest = hashlib.sha256()
@@ -348,6 +360,32 @@ def _sandbox(ctx: contract.Context, project: str) -> Iterator[None]:
     with locks.places([name], limits.max_running, running, wait_s):
         recovery.start_checked(ctx, project, was_running)
         yield
+
+
+def seed_manifest(ctx: contract.Context, project: str) -> manifest.Manifest | None:
+    """Return the seed manifest of a project; rebuild a lost one (design 10).
+
+    None for a project without a recorded seed and without a manifest. If that
+    of a seeded project cannot be rebuilt, this raises: the tracked files in
+    excluded folders are unknown then, and a backup would leave them out.
+    """
+    record = state.load_project(project, ctx.warnings)
+    if record is None or record["seed"] is None:
+        return manifest.load(project, ctx.warnings)
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from cabin1 import seed  # it makes its backup with this module
+
+    try:
+        return seed.load_manifest(ctx, project)
+    except contract.CabinError as error:
+        if error.code is contract.Exit.PREREQUISITE:  # a file of a newer cabin1
+            raise
+        raise contract.CabinError(
+            contract.Exit.REFUSED,
+            f"The seed manifest of project {project} is lost and cannot be rebuilt, "
+            f"so no backup is made: {error.message}",
+            next=contract.ASK_OWNER,
+        ) from error
 
 
 def _tracked(found: manifest.Manifest | None) -> list[str]:
@@ -426,8 +464,31 @@ def _odd(project: str, why: str) -> contract.CabinError:
     return copy._unreadable(name, why)  # pylint: disable=protected-access
 
 
-def _check_member(project: str, info: tarfile.TarInfo, files: set[str]) -> None:
-    """Accept files, folders and links below ``files``; note the files."""
+def _placed(tree: dict[str, Any], parts: list[str], folder: bool) -> int | None:
+    """Note a member; return how many entries unpacking it adds.
+
+    ``tree`` holds a dict for each folder and None for anything else. None is
+    returned for a member that cannot be unpacked beside the earlier ones:
+    nothing is below what is not a folder, and only a folder is listed again.
+    """
+    added = 0
+    for part in parts[:-1]:
+        if part not in tree:
+            tree[part] = {}
+            added += 1
+        tree = tree[part]
+        if tree is None:
+            return None
+    if parts[-1] not in tree:
+        tree[parts[-1]] = {} if folder else None
+        return added + 1
+    return added if folder and tree[parts[-1]] is not None else None
+
+
+def _check_member(
+    project: str, info: tarfile.TarInfo, files: set[str], tree: dict[str, Any]
+) -> int:
+    """Accept files, folders and links below ``files``; return what they add."""
     parts = info.name.split("/")
     inside = len(parts) > 1 and parts[0] == _FILES
     if not inside or any(part in ("", ".", "..") for part in parts):
@@ -436,6 +497,10 @@ def _check_member(project: str, info: tarfile.TarInfo, files: set[str]) -> None:
         files.add(info.name)
     elif not (info.isdir() or info.issym()):
         raise _odd(project, "an archive with an unusual entry")
+    added = _placed(tree, parts[1:], info.isdir())
+    if added is None:
+        raise _odd(project, "an archive that cannot be unpacked")
+    return added
 
 
 def _skipped_names(
@@ -448,6 +513,28 @@ def _skipped_names(
     return value
 
 
+def _capped(ctx: contract.Context, names: list[str], tracked: list[str]) -> list[str]:
+    """Return the list of skipped paths with a bound on its size.
+
+    Folders that hold tracked files are kept first, as ``rm`` warns about them.
+    """
+    holding = {
+        path[: at + 1]
+        for path in tracked
+        for at, letter in enumerate(path)
+        if letter == "/"
+    }
+    fit = [n for n in names if len(n) <= _SKIPPED_NAME or n in holding]
+    fit.sort(key=lambda name: name not in holding)
+    kept = sorted(fit[:_SKIPPED_KEPT])
+    if len(kept) < len(names):
+        ctx.warn(
+            f"The sandbox listed {len(names)} skipped paths; {len(kept)} of them "
+            "are kept."
+        )
+    return kept
+
+
 def _verify(project: str, data: BinaryIO) -> list[str]:
     """Read a new archive back; return what the sandbox left out."""
     most = state.load_limits().copy_out_max_entries
@@ -455,6 +542,8 @@ def _verify(project: str, data: BinaryIO) -> list[str]:
     # pylint: disable-next=protected-access  # safe headers before tarfile reads
     copy._scan(contract.sandbox_name(project), data, most + 2)
     files: set[str] = set()
+    tree: dict[str, Any] = {}
+    entries = 0  # with the folders that paths create without listing them
     skipped: list[str] | None = None
     try:
         # pylint: disable-next=protected-access  # keeps no members in memory
@@ -467,10 +556,19 @@ def _verify(project: str, data: BinaryIO) -> list[str]:
             for info in members:
                 if skipped is not None:
                     raise _odd(project, "an archive that goes on after its end")
+                # It declares any size, which is hashed later; none is packed.
+                if info.issparse():
+                    raise _odd(project, "an archive with a sparse file")
                 if info.name == _SKIPPED and info.isreg():
                     skipped = _skipped_names(project, archive, info)
                 else:
-                    _check_member(project, info, files)
+                    entries += _check_member(project, info, files, tree)
+                    if entries > most:
+                        name = contract.sandbox_name(project)
+                        # pylint: disable-next=protected-access  # as for exports
+                        raise copy._over(
+                            name, "the backup has", "copy_out_max_entries", most
+                        )
     except (tarfile.TarError, ValueError, EOFError, RecursionError) as error:
         raise _odd(project, "something that is not an archive") from error
     if skipped is None:
@@ -491,7 +589,7 @@ def _collect(
 ) -> list[str]:
     """Write the archive into ``draft`` and check it; return what was left out."""
     limit = _max_bytes(record)
-    found = manifest.load(project, ctx.warnings)
+    found = seed_manifest(ctx, project)
     for attempt in (1, 2):
         number = os.open(draft, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
         with open(number, "w+b") as data:
@@ -513,7 +611,7 @@ def _collect(
                 data.flush()
                 os.fsync(data.fileno())
                 _step(ctx, "check")
-                return _verify(project, data)
+                return _capped(ctx, _verify(project, data), _tracked(found))
         if attempt == 1:
             _restart(ctx, project)
     raise contract.CabinError(
@@ -683,7 +781,7 @@ def unchanged(
         return False
     before = ctx.changed
     try:
-        found = manifest.load(project, ctx.warnings)
+        found = seed_manifest(ctx, project)
         with _sandbox(ctx, project):
             return _same(ctx, project, record, found)
     finally:
@@ -827,14 +925,6 @@ def _retain(
 # --- Recovery points ---------------------------------------------------------
 
 
-def _age_s(created_at: str) -> float:
-    try:
-        made = datetime.strptime(created_at, _TIME).replace(tzinfo=timezone.utc)
-    except ValueError:
-        return float("inf")
-    return contract.clock().now() - made.timestamp()
-
-
 def _due(ctx: contract.Context, project: str) -> bool:
     """Tell what can be told without the sandbox about a recovery point."""
     if project not in state.list_projects():
@@ -843,7 +933,8 @@ def _due(ctx: contract.Context, project: str) -> bool:
     if locks.is_locked(contract.paths().job_lock(project)) or locks.holders(project):
         return False
     newest = latest(project, ctx.warnings)
-    if newest is not None and _age_s(newest["created_at"]) <= RECOVERY_AGE_S:
+    age = None if newest is None else age_s(newest["created_at"])
+    if age is not None and age <= RECOVERY_AGE_S:
         return False
     # pylint: disable-next=protected-access  # the threshold of every new data
     sandboxes._check_disk(state.load_limits())

@@ -12,6 +12,7 @@ import os
 import shutil
 import stat
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -588,6 +589,77 @@ class ManifestTest(SeedCase):
             )
             self.assertEqual(manifest.load(PROJECT, []), found)
             self.assertTrue(ctx.warnings)
+
+
+class LostManifestTest(SeedCase):
+    """``backup`` and ``rm`` rebuild a lost or damaged seed manifest (design 10)."""
+
+    def manifest_file(self) -> Path:
+        """Return where the host keeps the seed manifest."""
+        return self.env.state / "projects" / PROJECT / "seed-manifest.json"
+
+    def seeded(self, how: str) -> None:
+        """Seed, work on a tracked file of an excluded folder, lose the manifest."""
+        self.env = self.make_env()
+        self.seed()
+        (box_of(self.env) / "node_modules").mkdir()
+        self.put("node_modules/kept.js", b"work\n")
+        for copy in self.manifest_file().parent.glob("seed-manifest.json*"):
+            copy.unlink()
+        if how == "damaged":
+            self.manifest_file().write_text("{broken", "utf-8")
+
+    def stored(self, item: str) -> tuple[Any, bytes]:
+        """Return the seed manifest and the tracked file that a backup holds."""
+        path = self.env.state / "projects" / PROJECT / "backups" / f"{item}.tar"
+        with tarfile.open(path) as archive:
+            held = {m.name: m for m in archive.getmembers()}
+            seed_file = archive.extractfile(held["cabin1/seed.json"])
+            kept = held.get("files/node_modules/kept.js")
+            found = archive.extractfile(kept) if kept else None
+            if seed_file is None:
+                self.fail("the backup has no seed member")
+            return json.loads(seed_file.read()), found.read() if found else b""
+
+    def assert_complete(self, item: str) -> None:
+        """The backup holds the tracked file and the rebuilt manifest."""
+        value, kept = self.stored(item)
+        self.assertEqual(kept, b"work\n")
+        self.assertEqual((value or {}).get("commit"), self.commit)
+        self.assertTrue(self.manifest_file().is_file())
+
+    def test_backup(self) -> None:
+        """The backup is complete and says what was rebuilt."""
+        for how in ("lost", "damaged"):
+            with self.subTest(how=how):
+                self.seeded(how)
+                data = self.run_cabin1("backup", "--project", PROJECT)
+                self.assert_complete(data["backup"]["id"])
+                self.assertIn("rebuilt", " ".join(data["warnings"]))
+
+    def test_rm(self) -> None:
+        """The seed backup is not taken for the current files."""
+        for how in ("lost", "damaged"):
+            with self.subTest(how=how):
+                self.seeded(how)
+                data = self.run_cabin1("rm", "--project", PROJECT)
+                value, kept = self.stored(data["backup"])
+                self.assertEqual(kept, b"work\n")
+                self.assertEqual((value or {}).get("commit"), self.commit)
+                self.assertIn("hold tracked files", " ".join(data["warnings"]))
+
+    def test_no_backup_if_it_cannot_be_rebuilt(self) -> None:
+        """What is tracked is not known then, so nothing is removed."""
+        self.seeded("lost")
+        shutil.rmtree(self.env.state / "mirrors")
+        sandbox = contract.sandbox_name(PROJECT)
+        self.run_cabin1("backup", "--project", PROJECT, code=8)
+        data = self.run_cabin1("rm", "--project", PROJECT, code=8)
+        self.assertEqual(data["next"], "ask_owner")
+        self.assertIn("seed manifest", data["message"])
+        self.assertIn(sandbox, self.env.fake.sandboxes())
+        self.assertEqual(self.backups(), ["seed"])
+        self.assertEqual(self.folder("operations"), [])
 
 
 if __name__ == "__main__":

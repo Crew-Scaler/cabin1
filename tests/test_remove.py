@@ -24,7 +24,17 @@ from unittest import mock
 from kit import env, jsoncheck, processes
 from test_backup import OTHER, local_run, settle_times
 
-from cabin1 import backup, contract, locks, presence, recovery, sbx, state
+from cabin1 import (
+    backup,
+    contract,
+    locks,
+    manifest,
+    presence,
+    recovery,
+    remove,
+    sbx,
+    state,
+)
 
 PROGRAM = Path(__file__).resolve()
 PROJECT = "t-1"
@@ -416,11 +426,40 @@ class RemoveTest(HostCase):
         self.assertTrue(project_file(self.made).exists())
         self.assertEqual(open_records(self.made), [])
 
+    def test_each_tracked_path_is_looked_at_once(self) -> None:
+        """A long list of skipped folders does not multiply the work of ``rm``."""
+        looked: list[str] = []
+
+        class Item:  # pylint: disable=too-few-public-methods
+            """A tracked path that counts how often it is read."""
+
+            def __init__(self, path: str) -> None:
+                self._path = path
+
+            @property
+            def path(self) -> str:
+                """Return the path."""
+                looked.append(self._path)
+                return self._path
+
+        items = tuple(Item(f"d{number}/node_modules/x") for number in range(200))
+        found = manifest.Manifest("repo", "main", "1" * 40, cast(Any, items))
+        skipped = [f"d{number}/node_modules/" for number in range(100, 300)]
+        saved_backup = cast(contract.BackupRecord, {"skipped": skipped})
+        ctx = contract.Context(remove.COMMANDS[0], {"project": PROJECT})
+        load = mock.patch("cabin1.manifest.load", return_value=found)
+        with inside(self.made), load:
+            # pylint: disable-next=protected-access
+            remove._warn_tracked(ctx, PROJECT, saved_backup)
+        self.assertLessEqual(len(looked), 2 * len(items))
+        (warning,) = ctx.warnings
+        self.assertIn("(d100/node_modules, d101/node_modules,", warning)
+
     def test_tracked_files_in_skipped_folders(self) -> None:
         """Design 10: ``rm`` warns about them."""
         content = {"a.txt": "one", "node_modules/x.js": "x", "node_modules/y.js": "y"}
         make_project(self.made, content)
-        manifest = {
+        written = {
             "format": 1,
             "repo": "r",
             "ref": "main",
@@ -428,7 +467,7 @@ class RemoveTest(HostCase):
             "items": [["node_modules/x.js", "100644", "1" * 40, "excluded"]],
         }
         path = self.made.state / "projects" / PROJECT / "seed-manifest.json"
-        path.write_text(json.dumps(manifest), "utf-8")
+        path.write_text(json.dumps(written), "utf-8")
         data = self.cli(*ARGV)
         warned = [w for w in data["warnings"] if "tracked" in w]
         self.assertEqual(len(warned), 1, data)

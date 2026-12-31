@@ -169,6 +169,13 @@ def kept(folder: Path) -> dict[str, tuple[str, int, str]]:
     }
 
 
+def member(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> tarfile.TarInfo:
+    """Return one member of an archive."""
+    info = tarfile.TarInfo(name)
+    info.type, info.linkname = kind, link
+    return info
+
+
 def add_record(
     origin: str, hour: int, content: bytes = b"tar", project: str = PROJECT
 ) -> str:
@@ -350,6 +357,8 @@ class CreateTest(Box):
     def test_record_and_file(self) -> None:
         """The record says size, checksum, what was left out and the settings."""
         self.project_record(seed={"repo": "r", "ref": "main", "commit": "1" * 40})
+        # ``seed`` saves the manifest before it records the seed.
+        manifest.save(PROJECT, manifest.Manifest("r", "main", "1" * 40, ()))
         made = self.create("published")
         content = self.tar_of(made).read_bytes()
         self.assertEqual(made["size"], len(content))
@@ -570,6 +579,80 @@ class CreateTest(Box):
         with self.assertRaises(KeyboardInterrupt):
             self.create()
         self.assertEqual(backup_files(), [])
+
+
+class SentTest(Box):
+    """What a sandbox sends is not trusted (design 4 and 10)."""
+
+    def sent(self, *members: tarfile.TarInfo, skipped: Sequence[str] = ()) -> bytes:
+        """Return what a sandbox could send with these members."""
+        content = io.BytesIO()
+        with tarfile.open(fileobj=content, mode="w", format=tarfile.PAX_FORMAT) as out:
+            out.addfile(member("files", tarfile.DIRTYPE))
+            for info in members:
+                out.addfile(info, io.BytesIO(b"x" * info.size))
+            text = json.dumps(list(skipped)).encode()
+            end = member("cabin1/skipped.json")
+            end.size = len(text)
+            out.addfile(end, io.BytesIO(text))
+        return content.getvalue()
+
+    def test_sparse_files_are_refused(self) -> None:
+        """A declared size is hashed on the host later, however large it is."""
+        for size in (1, 10**15):
+            with self.subTest(size=size):
+                info = member("files/a")
+                info.size = 1
+                info.pax_headers = {
+                    "GNU.sparse.map": "0,1",
+                    "GNU.sparse.size": str(size),
+                }
+                self.send_back(self.sent(info))
+                self.refused(self.create, contract.Exit.COMMAND_FAILED)
+                self.assertEqual(backup_files(), [])
+
+    def test_what_cannot_be_unpacked_is_refused(self) -> None:
+        """A backup that could not be restored is not one (design 10)."""
+        link = member("files/d", tarfile.SYMTYPE, "/some/folder")
+        plain = member("files/d")
+        below = member("files/d/e/x")
+        cases = {
+            "below a link": (link, below),
+            "a link over a folder": (below, link),
+            "below a file": (plain, below),
+            "a file over a folder": (below, plain),
+            "a name twice": (link, plain),
+            "a folder over a link": (link, member("files/d", tarfile.DIRTYPE)),
+        }
+        for what, members in cases.items():
+            with self.subTest(what=what):
+                self.send_back(self.sent(*members))
+                self.refused(self.create, contract.Exit.COMMAND_FAILED)
+                self.assertEqual(backup_files(), [])
+        folders = (member("files/d", tarfile.DIRTYPE), below)
+        self.send_back(self.sent(*folders, member("files/d/link", tarfile.SYMTYPE)))
+        self.create()
+
+    def test_implied_folders_count_as_entries(self) -> None:
+        """A deep name cannot make the check hold more than the entry limit."""
+        configure(self.env, copy_out_max_entries=100)
+        self.send_back(self.sent(member("files/" + "d/" * 200 + "x")))
+        self.refused(self.create, contract.Exit.REFUSED)
+        self.assertEqual(backup_files(), [])
+
+    def test_the_skipped_list_is_capped(self) -> None:
+        """What the sandbox says is not stored or returned without a bound."""
+        self.seed("zz/node_modules/kept.js")
+        names = [f"a/{number:05d}" for number in range(5000)]
+        names += ["b" * 100_000, "zz/node_modules/"]
+        self.send_back(self.sent(skipped=names))
+        ctx = self.context()
+        made = backup.create(ctx, PROJECT, "agent")
+        self.assertLessEqual(len(made["skipped"]), 1000)
+        self.assertLessEqual(max(map(len, made["skipped"])), 1024)
+        # A folder with tracked files is not crowded out: ``rm`` warns about it.
+        self.assertIn("zz/node_modules/", made["skipped"])
+        self.assertIn("5002", " ".join(ctx.warnings))
 
 
 class LatestCheckTest(Box):

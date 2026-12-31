@@ -12,16 +12,15 @@ The backups of a removed project stay, so that the owner can restore it.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import Any
 
 from cabin1 import (
     backup,
     contract,
+    create,
     defaults,
     execute,
     locks,
-    manifest,
     operations,
     pending,
     presence,
@@ -34,7 +33,6 @@ _STEPS = ("check", "backup", "remove", "forget")
 _UNSAFE_STEPS = ("check", "remove", "forget")
 _RM = "rm"
 _UNSAFE = "rm --without-backup"
-_TIME = "%Y-%m-%dT%H:%M:%SZ"
 # How many names a warning lists.
 _NAMES = 5
 
@@ -135,14 +133,15 @@ def _warn_tracked(
     ctx: contract.Context, project: str, saved: contract.BackupRecord
 ) -> None:
     """Warn if folders that the backup skipped hold tracked files (design 10)."""
-    seeded = manifest.load(project, ctx.warnings)
+    seeded = backup.seed_manifest(ctx, project)
     if seeded is None:
         return
-    held = [
-        folder
-        for folder in (str(item).strip("/") for item in saved["skipped"])
-        if any(item.path.startswith(f"{folder}/") for item in seeded.items)
-    ]
+    above: set[str] = set()  # every folder that holds a tracked path
+    for item in seeded.items:
+        parts = item.path.split("/")
+        above.update("/".join(parts[:end]) for end in range(1, len(parts)))
+    skipped = (str(name).strip("/") for name in saved["skipped"])
+    held = [folder for folder in skipped if folder in above]
     if not held:
         return
     names = ", ".join(held[:_NAMES]) + (", ..." if len(held) > _NAMES else "")
@@ -257,9 +256,7 @@ def _finishable(
 
 def _recover(ctx: contract.Context, operation: contract.OperationRecord) -> list[str]:
     """Finish an interrupted ``rm``, or say why nothing is removed (design 11)."""
-    ctx.step("recover")
-    project = operation["project"]
-    record = state.load_project(project, ctx.warnings)
+    project, record = create.begin_recovery(ctx, operation)
     if record is None:
         return []  # it had got as far as forgetting the project
     saved = _finishable(ctx, operation, record)
@@ -276,14 +273,6 @@ def _recover(ctx: contract.Context, operation: contract.OperationRecord) -> list
 
 
 # --- rm --without-backup ------------------------------------------------------
-
-
-def _age_s(created_at: str) -> int | None:
-    try:
-        made = datetime.strptime(created_at, _TIME).replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-    return max(0, int(contract.clock().now() - made.timestamp()))
 
 
 def _age_words(age: int | None) -> str:
@@ -350,7 +339,7 @@ def _question(
     """Return what the owner is asked to confirm, with the age of the backup."""
     shown = "there is no backup of it"
     if newest is not None:
-        age = _age_words(_age_s(newest["created_at"]))
+        age = _age_words(backup.age_s(newest["created_at"]))
         shown = f"the newest backup {newest['id']} is {age}"
     if details:
         shown += (
@@ -414,7 +403,7 @@ def _remove_unsafe(ctx: contract.Context) -> dict[str, Any]:
     entry = operations.sandbox_entry(client, name)
     record = state.load_project(project, ctx.warnings)
     newest = backup.latest(project, ctx.warnings)
-    age = None if newest is None else _age_s(newest["created_at"])
+    age = None if newest is None else backup.age_s(newest["created_at"])
     unrecorded = record is not None and record["sandbox_id"] is None
     details = _details(entry) if entry is not None and unrecorded else None
     presence.require(_question(project, newest, details))

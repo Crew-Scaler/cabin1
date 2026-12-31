@@ -15,10 +15,19 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
 from typing import Any, TypeVar, cast
 
-from cabin1 import contract, create, defaults, execute, operations, sbx, state, worker
+from cabin1 import (
+    backup,
+    contract,
+    create,
+    defaults,
+    execute,
+    operations,
+    sbx,
+    state,
+    worker,
+)
 
 _T = TypeVar("_T")
 
@@ -29,7 +38,6 @@ _DAEMON_LINES = 20
 # After this many sbx calls without an answer no more are made, so that a daemon
 # that hangs cannot hold up the view once for every sandbox.
 _SBX_FAILURES = 2
-_TIME = "%Y-%m-%dT%H:%M:%SZ"
 # What can go wrong when a record or an answer is read; the view goes on.
 _UNREADABLE = (contract.CabinError, OSError)
 _JOB_STATES = (contract.JobState.RUNNING.value, contract.JobState.LOST.value)
@@ -162,14 +170,6 @@ def _pending_stop(ctx: contract.Context, project: str) -> dict[str, str] | str |
     return {"reason": stop["reason"], "created_at": stop["created_at"]}
 
 
-def _age_s(created_at: str) -> int | None:
-    try:
-        made = datetime.strptime(created_at, _TIME).replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-    return max(0, int(contract.clock().now() - made.timestamp()))
-
-
 def _backup(ctx: contract.Context, project: str) -> dict[str, Any] | None:
     """Return the newest complete backup and its age."""
     paths = contract.paths()
@@ -197,7 +197,7 @@ def _backup(ctx: contract.Context, project: str) -> dict[str, Any] | None:
     return {
         "id": item,
         "created_at": created_at,
-        "age_s": _age_s(created_at),
+        "age_s": backup.age_s(created_at),
         "origin": record["origin"],
         "size": record["size"],
     }

@@ -35,7 +35,7 @@ from test_remove import (
     saved,
 )
 
-from cabin1 import backup, contract, state
+from cabin1 import backup, contract, manifest, state
 
 RESTORE = ("restore", "--project", PROJECT)
 CHANGED = {"a.txt": "changed", "c.txt": "new"}
@@ -132,6 +132,8 @@ class RestoreTest(RestoreCase):
                 self.fail("the project has no record")
             found["seed"] = seed
             state.save_project(found)
+            # ``seed`` saves the manifest before it records the seed.
+            manifest.save(PROJECT, manifest.Manifest("r", "main", "0" * 40, ()))
         self.cli(*ARGV)
         self.owner(*RESTORE)
         self.assertEqual(record(self.made)["seed"], seed)
@@ -293,6 +295,22 @@ class RestoreTest(RestoreCase):
         self.assertEqual(calls(self.made, "rm"), [])
 
 
+class FailedRestoreTest(RestoreCase):
+    """A restore that fails before it removes anything (design 11)."""
+
+    def test_a_failed_restore_is_not_unfinished(self) -> None:
+        """Nothing was removed, so a later restore takes the newest backup."""
+        make_project(self.made)
+        old = saved(self.made, {"old.txt": "old"})
+        put(self.made, CHANGED)
+        (self.made.root / "backup-fails").touch()
+        self.owner(*RESTORE, "--backup", old, code=6)
+        (self.made.root / "backup-fails").unlink()
+        self.assertEqual(open_records(self.made), [])
+        newest = saved(self.made, {"new.txt": "new"})
+        self.restored(self.owner(*RESTORE), newest, {"new.txt": "new"})
+
+
 class RestoreRecoveryTest(RestoreCase):
     """An interrupted restore (design 11, T-43)."""
 
@@ -330,6 +348,15 @@ class RestoreRecoveryTest(RestoreCase):
         data = self.owner(*RESTORE)
         self.restored(data, item)
         self.assertEqual(held_in(self.made, data["saved"]), {"later.txt": "work"})
+
+    def test_a_failed_repeat_keeps_the_unfinished_restore(self) -> None:
+        """The record of the interrupted one still names its backup."""
+        item = self.interrupted("files")
+        put(self.made, {"later.txt": "work"})
+        (self.made.root / "backup-fails").touch()
+        self.owner(*RESTORE, code=6)
+        noted = [found["data"].get("backup") for found in open_records(self.made)]
+        self.assertEqual(noted, [item])
 
     def every_step(self, prepare: Any) -> None:
         """Stop at every step, repeat, compare."""

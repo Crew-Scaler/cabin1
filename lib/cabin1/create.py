@@ -359,6 +359,15 @@ def _create(ctx: contract.Context) -> dict[str, Any]:
 # --- Recovery and checks -----------------------------------------------------
 
 
+def begin_recovery(
+    ctx: contract.Context, operation: contract.OperationRecord
+) -> tuple[str, contract.ProjectRecord | None]:
+    """Mark the step; return the project of the record and its own record."""
+    ctx.step("recover")
+    project = operation["project"]
+    return project, state.load_project(project, ctx.warnings)
+
+
 def _make_again(
     ctx: contract.Context, project: str, remove: bool, limits: contract.Limits
 ) -> None:
@@ -387,9 +396,7 @@ def _make_again(
 
 def _recover(ctx: contract.Context, operation: contract.OperationRecord) -> list[str]:
     """Settle an interrupted ``create`` (design section 11)."""
-    ctx.step("recover")
-    project = operation["project"]
-    record = state.load_project(project, ctx.warnings)
+    project, record = begin_recovery(ctx, operation)
     if record is None:
         return []  # stopped before the name was recorded, so nothing was made
     limits = state.load_limits()
