@@ -7,14 +7,12 @@ mounted into it, and it has no network access.
 
 ## Status
 
-Early development. The first two phases ("Core" and "Data") are built: you can
-create a sandbox, seed it from an approved repository, install dependencies from
-a lockfile, run commands and background jobs, copy files in and out, back up,
-remove and restore, and stop it.
+Early development. You can create a sandbox, seed it from an approved repository,
+install dependencies from a lockfile, run commands and background jobs, copy files
+in and out, back up, remove and restore, and stop it.
 
-**Not built yet:** publishing results with owner approval. The
-[design](docs/DESIGN.md) describes it; section 18 gives the order. The command
-list below still shows the first phase only.
+Publishing with the owner's approval is new. It is tested against a stand-in for
+GitHub and has **not yet run against GitHub itself**.
 
 Backups are on the same disk as the sandboxes, so they do not protect against
 losing that disk.
@@ -53,6 +51,65 @@ Add `~/.local/bin` to your `PATH`, so that you can run `cabin1` by name. If
 you have run `sbx login`; then run it again. `doctor` changes no settings and
 lists what still blocks work.
 
+## Set up publishing
+
+Skip this if you do not publish from cabin1. Type each command yourself, in a
+terminal; they are not for agents. You need github.com, and `cabin1 setup` done.
+
+1. **Approval key.** A key in the Mac's Secure Enclave that asks for Touch ID, so
+   that only you can approve.
+
+   ```sh
+   cabin1 setup approval-key
+   ```
+
+2. **Your repository.** Register one that you already have. cabin1 never creates
+   a repository. It needs at least one commit.
+
+   ```sh
+   cabin1 repo add --repo NAME --url https://github.com/ACCOUNT/REPOSITORY.git
+   ```
+
+3. **GitHub App.** Your own private App, with write access to Contents and Pull
+   requests only. Your browser opens, you confirm on GitHub, and you install the
+   App on the repositories you choose. For an organization add `--org ORG`.
+
+   ```sh
+   cabin1 setup github-app
+   ```
+
+   You choose a passphrase for the App's key. Make it a strong one: the macOS
+   tool that encrypts the key protects it only lightly against guessing.
+
+4. **Branch protection, optional.** It requires a pull request for the default
+   branch. It needs a short-lived token that cabin1 does not store, and GitHub
+   offers it for private repositories only on paid plans.
+
+   ```sh
+   cabin1 setup branch-protection --repo NAME
+   ```
+
+`cabin1 setup` and `cabin1 doctor` name each step that is still missing.
+
+## Publish
+
+An agent runs `submit`, which checks the changes for credentials, runs the tests
+and saves a *candidate*. You review it and publish it:
+
+```sh
+cabin1 approve --project P --hash HASH    # shows the diff; type yes, then Touch ID
+cabin1 publish --project P --hash HASH    # Touch ID, then the key's passphrase
+```
+
+`publish` creates a new branch `cabin1/PROJECT/...` and a pull request into the
+branch you seeded from, or the default branch. It never writes to an existing
+branch and never merges. Without branch protection, only cabin1 itself keeps the
+App from writing to your default branch.
+
+**Your CI runs first.** Workflows that run on pushes or pull requests run the
+published code, with the secrets they are given, before you review the pull
+request.
+
 ## Use
 
 ```sh
@@ -85,15 +142,32 @@ or end with a hyphen.
 | `doctor` | Checks the host and the sandboxes |
 | `status [--project P]` | Shows sandboxes, jobs, disk use and any drift from the safe defaults |
 | `create --project P` | Creates the sandbox of a project, or returns the one it has |
+| `seed --project P --repo NAME [--ref REF]` | Copies an approved repository into the sandbox |
+| `install --project P [--update-lockfile] [--upgrade]` | Installs dependencies from a lockfile |
 | `exec --project P [--timeout S] -- CMD...` | Runs a command and returns its output and exit code |
 | `run --project P [--timeout S] -- CMD...` | Starts a background job and returns its id |
 | `job --project P (--id J [--wait S] \| --list)` | Shows one job, optionally waiting for it, or lists them |
 | `cp --project P (--in SRC \| --out PATH) --to DST` | Copies between the staging folder and the sandbox |
+| `backup --project P` | Saves the project's files on the host |
+| `submit --project P --repo NAME [--message M] [--title T]` | Saves what would be published |
 | `stop --project P` | Cancels what is running and stops the sandbox; its disk is kept |
+| `rm --project P` | Backs up, then removes the sandbox |
 | `repair [--project P]` | Settles interrupted work and fixes what is safe to fix |
 
-`create`, `exec`, `run`, `cp` and `repair` also take `--wait S`: how long to wait for
-a busy project before giving up (default 10 seconds).
+Only you can run these, at a terminal:
+
+| Command | What it does |
+| --- | --- |
+| `repo add`, `repo remove` | Approves a repository, or takes the approval back |
+| `approve`, `publish` | Approves a candidate, and publishes it |
+| `restore --project P [--backup ID]` | Restores a project from a backup |
+| `backup prune --project P`, `rm --project P --without-backup` | Deletes data |
+| `setup approval-key`, `setup github-app`, `setup branch-protection` | Sets up publishing |
+| `setup --update-sbx` | Updates `sbx` |
+
+Agents should read the [agent guide](docs/AGENT_GUIDE.md). If you use Claude Code,
+you can add the [permission rules](docs/DESIGN.md#claude-code-permission-rules)
+that deny your commands to it.
 
 ## Output and exit codes
 
