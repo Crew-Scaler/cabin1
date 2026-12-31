@@ -1,6 +1,6 @@
 # cabin1 design: agent sandboxes on local Docker Sandboxes
 
-Status: design draft, revision 14, 2026-12-31 (limits of `install` and of backups, as built). Changes per revision are in [design-history.md](design-history.md). Phases 1 and 2 (Core and Data, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
+Status: design draft, revision 15, 2026-12-31 (what the secret scan of `submit` refuses). Changes per revision are in [design-history.md](design-history.md). Phases 1 and 2 (Core and Data, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
 Scope: an interim stack on a macOS 14 or later host with Apple silicon, used until a dedicated host with stronger isolation is set up. Other platforms are added after testing.
 Runtime: local Docker Sandboxes (`sbx`) only. This revision replaces the earlier design based on hardened `runc` containers.
 Repository: `Crew-Scaler/cabin1` (public). This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
@@ -346,7 +346,7 @@ The seed manifest is also stored in every backup. If it is lost, cabin1 rebuilds
 
 **Backups (R-15).** `cabin1 backup` copies the project out of the VM to the host state directory as a tar file with a manifest. Backups are the recovery path after removal or VM loss, and `cabin1 restore` (owner-only) recreates a sandbox from one.
 
-- **When.** On request; before `rm`, `restore` and submit; and as a **recovery point** after a command or job ends, if the last backup is more than 1 hour old and files have changed (D-15). Recovery points run in the background and are skipped if the project is busy. No backup runs while a job is active.
+- **When.** On request; before `rm`, `restore` and submit; and as a **recovery point** after `exec`, `cp --in`, or a `run` or `install` job ends (`seed` and `submit` jobs make none), if the last backup is more than 1 hour old and files have changed (D-15). Recovery points run in the background and are skipped if the project is busy. No backup runs while a job is active.
 - **What.** All project files except the excluded folders, plus any tracked files inside those folders. The manifest also stores the sandbox ID and settings, which helps to rebuild a damaged record (section 11). `cabin1 rm` warns if skipped folders contain tracked files. A backup holds at most as many files, folders and links as `cp --out` may copy (section 9, default 500,000). A larger project cannot be backed up, so `rm`, `restore` and the update of sbx refuse; `rm --without-backup` still works.
 - **Only complete backups count.** A backup is written under a temporary name, read back in full, given a checksum, and only then renamed. GNU tar reports files that changed while being read (exit code 1); cabin1 then stops the sandbox and repeats the backup once. `restore` checks the checksum first, and names the previous good backup if the check fails.
 - **If a backup fails.** `rm` and `restore` stop, because they would destroy the current files. Submit continues with a warning, because it does not change the project.
@@ -476,7 +476,7 @@ Sections 6, 8 and 11 rely on eight sbx behaviors. They are checked at the start 
 4. **Blocked control paths (R-08).** Changes, additions or deletions under these paths are refused: `.github/workflows/`, `.github/actions/`, other CI files, `.gitmodules`, `.claude/`, `.mcp.json`, `.vscode/`, `.idea/`, `.devcontainer/`, `.cursor/`, `.husky/`, `.envrc`, `.pre-commit-config.yaml`. Makefiles, Dockerfiles, agent instruction files, `.gitattributes` drivers and package scripts are highlighted for owner review.
 5. **Bare repository (R-09).** The candidate tree is built in a bare repository on the host with `git hash-object --no-filters` and `git mktree`. No sandbox file is checked out into a host working tree. Git runs with hooks, fsmonitor, filters and LFS filters disabled.
 6. **Tests (R-04).** A fresh sandbox is seeded with the candidate tree. Its dependencies come from an install sandbox, as in section 8, so the test sandbox itself is always offline. If dependencies fail to install, submit reports it; tests are never skipped silently.
-7. A secret scan built into cabin1 runs on the host over the candidate files and the commit and pull request text; it does not use a container. `install` uses the same scan for dependency files (section 8).
+7. A secret scan built into cabin1 runs on the host; it does not use a container. At the start of each submit, it scans all files of the base commit once and reports to the owner only the number of findings, never a value. It then refuses a candidate that has a credential in a new or changed line, in a new file or file name, or in the commit message or pull request title or text. A private key block counts as new if any of its lines is new or changed. Lines that the candidate leaves unchanged are not refused. There is no exception for `localhost` and no override for a single finding; the agent writes a placeholder such as `${DB_PASSWORD}`. `install` uses the same scan for dependency files (section 8).
 8. Submit prints the full diff, skipped and ignored files, highlighted files, hidden or bidirectional Unicode characters found in changed text, test and scan results, the commit message, the pull request title and text, and the **candidate hash**. The hash covers the repository, base commit, resulting tree, target branch, commit message, and pull request title and text.
 
 ## 13. Approval and publishing identity
@@ -703,6 +703,8 @@ Recovery tests. The test runner stops cabin1 or its worker with `kill -9` at a c
 | T-85 | `install` without options after the manifest was changed | Lockfile unchanged; the error names `--update-lockfile` |
 | T-86 | With a scripted `sbx`, `sbx stop` never returns | The client is ended within its limit; the project is blocked; `next` names the daemon restart; other projects are unaffected |
 | T-87 | With a scripted `sbx`, a rule that cabin1 did not add appears on a running install sandbox | Install sandbox deleted; exit code 8 |
+| T-88 | Submit a change to a repository that already holds a URL with a password on a line that stays unchanged | Not refused; the count is reported; no value appears |
+| T-89 | Add or change a line with a `localhost` URL with a password; separately, use `${DB_PASSWORD}` | Refused with exit code 8, value not shown; the placeholder is accepted |
 
 ## 18. Rollout phases (R-21)
 
@@ -753,7 +755,7 @@ Approval, publishing checks and owner-only cleanup are not deferred.
 | D-12 | Separate short-lived sandbox for installs | **Resolved:** used for every install (section 8) |
 | D-13 | Record of trial results | Keep trial notes outside the public repository, or add a sanitized `docs/trial.md` |
 | D-14 | Keep the host awake while a worker is active | Yes, until the work ends; can be turned off |
-| D-15 | Recovery points | When a command or job ends, if the last backup is more than 1 hour old and files changed |
+| D-15 | Recovery points | When `exec`, `cp --in`, or a `run` or `install` job ends, if the last backup is more than 1 hour old and files changed |
 | D-16 | Protection against losing the host disk | Include the cabin1 state directory in the host's own backups; a second backup folder comes in a later phase |
 | D-17 | May agents restore a backup when the sandbox is missing, so nothing can be overwritten? | No; restore stays owner-only. Allowing it would let agents recover without waiting. |
 | D-18 | How agents add or update a dependency, which needs the network to choose versions | **Resolved:** `cabin1 install --update-lockfile` or `--upgrade NAME`, in an install sandbox and with the release-age cooldown (section 8) |

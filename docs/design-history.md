@@ -1,10 +1,21 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-31T13:50:15Z
+updated: 2026-12-31T14:09:59Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 15, 2026-12-31
+
+Approved by the owner: the secret scan at gate GD-3, the recovery points at gate G2.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| `submit` refuses a credential only in new or changed lines, new files and file names, and the commit and pull request text. It counts the findings in the base commit and reports only that number | Scanning whole files refused every submit of a repository that already held a line such as a `localhost` URL with a password | 12 |
+| `seed` and `submit` jobs make no recovery point | The text said "a command or job"; the build makes none for these two | 10, 20 |
+
+New acceptance tests: T-88 and T-89. The packet of GD-3 calls them T-86 and T-87; those numbers were already taken.
 
 ## Revision 14, 2026-12-31
 
