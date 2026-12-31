@@ -407,7 +407,7 @@ class InstallTest(InstallCase):
         self.assertEqual(link.resolve(), (app / "Contents/MacOS/sbx").resolve())
         digest = hashlib.sha256(self.files[ARCHIVE]).hexdigest()
         self.assertEqual(self.record()["sbx"], {"version": "0.57.0", "sha256": digest})
-        self.assertEqual(data["sbx"], {"version": "0.57.0", "installed": True})
+        self.assertEqual(data["sbx"], {"version": "0.57.0", "installed_now": True})
         self.assertEqual(self.fetched, [ARCHIVE, SUMS])
         self.assertEqual(len(self.tools.calls), 2)
         codesign, spctl = self.tools.calls[0], self.tools.calls[1]

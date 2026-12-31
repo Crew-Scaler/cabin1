@@ -614,6 +614,18 @@ class Signing(StateCase):
         """A wrong passphrase gives exit code 9."""
         self.assertEqual(self.at_terminal("another-one"), "exit 9")
 
+    def test_a_passphrase_that_is_given(self) -> None:
+        """No terminal is needed, and it is not in an argument."""
+        self.patch(presence, "terminal", lambda: False)
+        key, message = self.key.read_bytes(), self.message.read_bytes()
+        real = subprocess.run
+        with mock.patch.object(subprocess, "run", wraps=real) as run:
+            found = github.sign(key, message, PASSPHRASE.encode())
+        self.assertNotIn(PASSPHRASE, " ".join(run.call_args.args[0]))
+        self.assertEqual(len(found), 256)
+        with self.fails(contract.Exit.APPROVAL):
+            github.sign(key, message, b"not the passphrase")
+
     def test_no_terminal(self) -> None:
         """Without a terminal openssl is not even started."""
         self.patch(presence, "terminal", lambda: False)
@@ -645,7 +657,8 @@ class Jwt(StateCase):
         """RS256, the app as issuer, valid for no more than ten minutes."""
         signed: list[tuple[bytes, bytes]] = []
 
-        def sign(key: bytes, message: bytes) -> bytes:
+        def sign(key: bytes, message: bytes, given: bytes | None) -> bytes:
+            self.assertIsNone(given)
             signed.append((key, message))
             return b"\xfb\xff signature"
 
@@ -835,14 +848,14 @@ class Failures(StateCase):
                     self.ask()
 
 
-_ENCRYPTING = """
+_CHOOSING = """
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from cabin1 import contract, github
 key, out = (Path(name) for name in sys.argv[2:4])
 try:
-    found = github.encrypt_key(key.read_bytes())
+    found = github.encrypt_key(key.read_bytes(), github.choose_passphrase())
 except contract.CabinError as error:
     out.write_text(f"exit {int(error.code)}")
 else:
@@ -862,7 +875,7 @@ class Encrypting(StateCase):
         """Encrypt in a process with a terminal and type at each question."""
         out = self.root / "out"
         files = (str(self.plain), str(out))
-        argv = [sys.executable, "-B", "-c", _ENCRYPTING, str(REPO / "lib"), *files]
+        argv = [sys.executable, "-B", "-c", _CHOOSING, str(REPO / "lib"), *files]
         child, master = pty.fork()
         if child == 0:
             os.execv(sys.executable, argv)  # nosec B606  # this test's script
@@ -875,7 +888,8 @@ class Encrypting(StateCase):
                     said += os.read(master, 1024)
                 except OSError:
                     break
-                if sent < len(typed) and said.count(b"assword:") > sent:
+                asked = said.count(b"passphrase: ") + said.count(b"same again: ")
+                if sent < len(typed) and asked > sent:
                     time.sleep(0.2)  # until echo is off
                     os.write(master, typed[sent].encode() + b"\n")
                     sent += 1
@@ -884,7 +898,7 @@ class Encrypting(StateCase):
             os.waitpid(child, 0)
         self.assertEqual(sent, len(typed), said)
         for one in typed:
-            if one:
+            if len(one) > 3:
                 self.assertNotIn(one.encode(), said)
         return out.read_bytes()
 
@@ -901,7 +915,7 @@ class Encrypting(StateCase):
         )
 
     def test_the_passphrase_is_typed_twice(self) -> None:
-        """openssl asks while it reads the key from a pipe."""
+        """It is hidden, and openssl gets it through a pipe."""
         self.assert_usable(self.at_terminal(PASSPHRASE, PASSPHRASE))
 
     def test_two_that_differ_are_asked_again(self) -> None:
@@ -909,13 +923,30 @@ class Encrypting(StateCase):
         key = self.at_terminal(PASSPHRASE, "another-one", PASSPHRASE, PASSPHRASE)
         self.assert_usable(key)
 
+    def test_a_short_one_is_asked_again(self) -> None:
+        """openssl no longer asks, so cabin1 refuses what it would."""
+        short = "elevenchars"
+        self.assert_usable(self.at_terminal(short, short, PASSPHRASE, PASSPHRASE))
+
     def test_no_terminal(self) -> None:
-        """Without a terminal openssl is not even started."""
+        """Without a terminal nothing is asked."""
         self.patch(presence, "terminal", lambda: False)
-        with mock.patch.object(subprocess, "run") as run:
+        with mock.patch.object(presence, "read_hidden") as asked:
             with self.fails(contract.Exit.APPROVAL):
-                github.encrypt_key(self.plain.read_bytes())
-        run.assert_not_called()
+                github.choose_passphrase()
+        asked.assert_not_called()
+
+
+class Waiting(StateCase):
+    """The owner takes as long as needed to type a passphrase."""
+
+    def test_publish_sets_no_time_limit(self) -> None:
+        """openssl waits for the passphrase."""
+        self.patch(presence, "terminal", lambda: True)
+        done = subprocess.CompletedProcess([], 0, b"signature", b"")
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            github.sign(fake_key(), b"header.payload")
+        self.assertIsNone(run.call_args.kwargs.get("timeout"))
 
 
 class Conversion(StateCase):

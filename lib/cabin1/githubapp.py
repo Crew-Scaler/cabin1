@@ -430,14 +430,14 @@ def _store(folder: Path, ident: int, key: bytes) -> None:
     state.write_record(record, {"format": contract.FORMAT, "app_id": ident})
 
 
-def _keep(ctx: contract.Context, made: _Made, flow: _Flow) -> bytes:
-    """Confirm, encrypt and store the app; return the encrypted key."""
+def _keep(ctx: contract.Context, made: _Made, flow: _Flow, passphrase: bytes) -> None:
+    """Confirm, encrypt and store the app."""
     folder = github.app_folder(made.account)
     _shown(made)
     flow.check()
     _confirm_replacement(folder, made.account)
     presence.require(f"store the GitHub App {made.slug} of account {made.account}")
-    key = github.encrypt_key(made.key)
+    key = github.encrypt_key(made.key, passphrase)
     if not github.usable_key(key):
         raise _refused("The app key is not encrypted with a passphrase.")
     flow.check()
@@ -448,13 +448,12 @@ def _keep(ctx: contract.Context, made: _Made, flow: _Flow) -> bytes:
     finally:
         detail = {"account": made.account, "app_id": made.ident}
         state.audit(ctx.command.label, None, code, contract.Changed.YES, detail)
-    return key
 
 
 def _create(
-    ctx: contract.Context, account: str, organization: bool
-) -> tuple[_Made, bytes]:
-    """Run the manifest flow; return the stored app and its encrypted key."""
+    ctx: contract.Context, account: str, organization: bool, passphrase: bytes
+) -> _Made:
+    """Run the manifest flow; return the app that was stored."""
     with _receiver(account, organization) as (start, flow):
         ctx.changing()  # from here GitHub may have an app
         open_browser(start)
@@ -469,7 +468,8 @@ def _create(
         ctx.did_change()
         try:
             made = _checked(found, account, organization)
-            return made, _keep(ctx, made, flow)
+            _keep(ctx, made, flow, passphrase)
+            return made
         except BaseException:
             slug = found.get("slug")
             name = slug if isinstance(slug, str) and re.fullmatch(_SLUG, slug) else ""
@@ -483,9 +483,7 @@ def _create(
 # --- After it is stored ------------------------------------------------------
 
 
-def _installations(
-    ctx: contract.Context, made: _Made, key: bytes
-) -> list[dict[str, Any]]:
+def _installations(ctx: contract.Context, made: _Made) -> list[dict[str, Any]]:
     """Say for each approved repository of the account whether the app is there.
 
     ``installed`` is None where GitHub could not be asked.
@@ -505,7 +503,8 @@ def _installations(
         "cabin1: install the app on GitHub for the repositories you choose, then "
         "press Return: "
     )
-    app = github.App(made.ident, key)
+    # The key is still in memory, so the passphrase is not asked for again.
+    app = github.App(made.ident, made.key)
     try:
         jwt = github.app_jwt(app)
     except contract.CabinError as error:
@@ -556,6 +555,15 @@ def _setup(ctx: contract.Context) -> dict[str, Any]:
             "`cabin1 setup approval-key` first.",
             next="cabin1 setup approval-key --json",
         )
+    descriptor = ctx.args["passphrase_fd"]
+    given = None if descriptor is None else github.read_passphrase(descriptor)
+    problem = None if given is None else github.passphrase_problem(given)
+    if problem:
+        raise contract.CabinError(
+            contract.Exit.INVALID,
+            f"The passphrase cannot be used: {problem}.",
+            next=contract.ASK_OWNER,
+        )
     organization = ctx.args["org"] is not None
     account = ctx.args["org"] or ask("cabin1: the name of your GitHub account: ")
     if not re.fullmatch(_ACCOUNT, account):
@@ -565,10 +573,12 @@ def _setup(ctx: contract.Context) -> dict[str, Any]:
             next=contract.ASK_OWNER,
         )
     presence.require(f"create a GitHub App for account {account}")
+    # Before GitHub makes the app: nothing is left behind if none is set.
+    passphrase = github.choose_passphrase() if given is None else given
     ctx.step("app")
-    made, key = _create(ctx, account, organization)
+    made = _create(ctx, account, organization, passphrase)
     open_browser(f"{GITHUB}/apps/{made.slug}/installations/new")
-    repositories = _installations(ctx, made, key)
+    repositories = _installations(ctx, made)
     return {
         "account": made.account,
         "app": {"id": made.ident, "slug": made.slug},
@@ -591,7 +601,7 @@ COMMANDS = (
         handler=_setup,
         lock=contract.Lock.NONE,
         steps=("app",),
-        options=(contract.Option("--org"),),
+        options=(contract.Option("--org"), github.PASSPHRASE_FD),
         example=(),
         owner_only=True,
         needs_sbx=False,

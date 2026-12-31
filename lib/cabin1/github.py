@@ -26,6 +26,7 @@ import base64
 import contextlib
 import http.client
 import json
+import os
 import re
 import subprocess  # nosec B404  # openssl of macOS with fixed arguments
 import sys
@@ -34,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +62,12 @@ _SHA = r"[0-9a-f]{40}|[0-9a-f]{64}"
 _CODE = r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}"
 # How a new app key is encrypted.
 _ENCRYPT = ("pkcs8", "-topk8", "-v2", "aes-256-cbc")
-# How often openssl asks again after a passphrase that cannot be used.
+# How often the owner is asked again for a passphrase that cannot be used.
 _PASSPHRASE_TRIES = 3
+# The length of a new one: at least 12 characters (decided by the owner, GD-5),
+# and no more bytes than openssl's own prompt reads again for certain.
+_PASSPHRASE_SHORTEST, _PASSPHRASE_LONGEST = 12, 256
+_ENCRYPT_S = 60
 # What the token is asked for, and all that it may come back with.
 _WANTED = {"contents": "write", "pull_requests": "write"}
 _ALLOWED = {
@@ -86,7 +91,8 @@ class App:
     """The app of one repository owner account."""
 
     app_id: int
-    key: bytes  # encrypted
+    key: bytes  # encrypted; in setup, not yet
+    passphrase: bytes | None = field(default=None, repr=False)  # --passphrase-fd
 
 
 @dataclass(frozen=True)
@@ -385,78 +391,163 @@ def _terminal_kept() -> Iterator[None]:
                 termios.tcsetattr(0, termios.TCSADRAIN, before)
 
 
-def sign(key: bytes, message: bytes) -> bytes:
-    """Make an RS256 signature; openssl asks for the passphrase of the key."""
-    if not presence.terminal():
+def _given(passphrase: bytes | None) -> contextlib.AbstractContextManager[Any]:
+    """Give the pipe of a passphrase of ``--passphrase-fd``, or nothing."""
+    if passphrase is None:
+        return contextlib.nullcontext()
+    return _pipe(passphrase + b"\n")
+
+
+def sign(key: bytes, message: bytes, passphrase: bytes | None = None) -> bytes:
+    """Make an RS256 signature.
+
+    Without a passphrase openssl asks for that of the key at the terminal. A
+    passphrase of ``--passphrase-fd`` goes to it through a pipe, and it then
+    cannot ask.
+    """
+    asks = passphrase is None and encrypted(key)  # setup: the key is not stored yet
+    if passphrase is None and not presence.terminal():
         raise _no_signature("the passphrase has to be typed at a terminal")
-    print(
-        "cabin1: type the passphrase of the GitHub App key",
-        file=sys.stderr,
-        flush=True,
-    )
+    if asks:
+        print(
+            "cabin1: type the passphrase of the GitHub App key",
+            file=sys.stderr,
+            flush=True,
+        )
     with _pipe(key) as key_fd, _pipe(message) as data_fd, _terminal_kept():
-        try:
-            # Standard input stays the terminal. No option or variable gives a
-            # passphrase, so openssl has to ask.
-            done = subprocess.run(  # nosec B603  # fixed program and arguments
-                [
-                    OPENSSL,
-                    "dgst",
-                    "-sha256",
-                    "-sign",
-                    f"/dev/fd/{key_fd}",
-                    f"/dev/fd/{data_fd}",
-                ],
-                stdout=subprocess.PIPE,
-                env={"PATH": "/usr/bin:/bin", "LANG": "C"},
-                pass_fds=(key_fd, data_fd),
-                timeout=presence.TIMEOUT_S,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
-            why = f"openssl did not run to its end ({type(error).__name__})"
-            raise _no_signature(why) from error
+        with _given(passphrase) as word_fd:
+            options: dict[str, Any] = {"pass_fds": (key_fd, data_fd)}
+            source: list[str] = []
+            if word_fd is not None:
+                source = ["-passin", f"fd:{word_fd}"]
+                options = {
+                    "pass_fds": (key_fd, data_fd, word_fd),
+                    "stdin": subprocess.DEVNULL,
+                    "start_new_session": True,  # no terminal to ask at
+                    "timeout": _ENCRYPT_S,
+                }
+            # Otherwise standard input stays the terminal and there is no time
+            # limit: the owner may first have to look the passphrase up.
+            try:
+                done = subprocess.run(  # nosec B603  # fixed program and arguments
+                    [OPENSSL, "dgst", "-sha256", *source, "-sign"]
+                    + [f"/dev/fd/{key_fd}", f"/dev/fd/{data_fd}"],
+                    stdout=subprocess.PIPE,
+                    env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                    check=False,
+                    **options,
+                )
+            except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+                why = f"openssl did not run to its end ({type(error).__name__})"
+                raise _no_signature(why) from error
     if done.returncode != 0 or not done.stdout:
         raise _no_signature("openssl refused; was the passphrase right?")
     return done.stdout
 
 
-def encrypt_key(key: bytes) -> bytes:
-    """Encrypt a private key with a passphrase that openssl asks for.
+def passphrase_problem(typed: bytes) -> str | None:
+    """Say why a passphrase cannot be that of a new app key."""
+    characters = len(typed.decode("utf-8", "replace"))
+    if characters < _PASSPHRASE_SHORTEST or len(typed) > _PASSPHRASE_LONGEST:
+        return (
+            f"it needs at least {_PASSPHRASE_SHORTEST} characters and at most "
+            f"{_PASSPHRASE_LONGEST} bytes"
+        )
+    return None
 
-    The key goes in through a pipe and comes out through one, so that it is
-    never on disk unencrypted. openssl asks twice; after a passphrase that
-    cannot be used, it asks again.
+
+def read_passphrase(descriptor: int) -> bytes:
+    """Read the one line of ``--passphrase-fd``; it is stored nowhere."""
+    line = bytearray()
+    try:
+        while len(line) <= _PASSPHRASE_LONGEST + 1:
+            one = os.read(descriptor, 1)
+            if one in (b"", b"\n"):
+                break
+            line += one
+        os.close(descriptor)
+    except OSError as error:
+        raise _error(
+            contract.Exit.INVALID,
+            f"No passphrase can be read from descriptor {descriptor}.",
+        ) from error
+    except KeyboardInterrupt as error:
+        raise _error(contract.Exit.APPROVAL, "No passphrase was given.") from error
+    typed = bytes(line).removesuffix(b"\r")
+    # openssl would stop at a zero byte and use less than what was checked.
+    if not typed or len(typed) > _PASSPHRASE_LONGEST or b"\0" in typed:
+        raise _error(
+            contract.Exit.INVALID,
+            f"Descriptor {descriptor} holds no line of 1 to {_PASSPHRASE_LONGEST} "
+            "bytes without a zero byte.",
+        )
+    return typed
+
+
+# Descriptors 0 to 2 are what cabin1 itself reads and writes.
+PASSPHRASE_FD = contract.Option("--passphrase-fd", contract.Kind.INT, minimum=3)
+
+
+def choose_passphrase() -> bytes:
+    """Ask the owner twice for the passphrase of a new app key.
+
+    It is asked for before GitHub makes the app, so that a passphrase that is
+    not set leaves no unused app behind.
     """
+    none = _error(contract.Exit.APPROVAL, "No passphrase was set for the app key.")
     if not presence.terminal():
         raise _error(
             contract.Exit.APPROVAL,
             "The passphrase of the app key has to be typed at a terminal.",
         )
+    print(
+        "cabin1: choose a passphrase for the GitHub App key. Use a long, generated "
+        "one; publish asks for it.",
+        file=sys.stderr,
+        flush=True,
+    )
     for _ in range(_PASSPHRASE_TRIES):
-        print(
-            "cabin1: choose a long, generated passphrase for the GitHub App key",
-            file=sys.stderr,
-            flush=True,
-        )
-        with _pipe(key) as key_fd, _terminal_kept():
-            try:
-                done = subprocess.run(  # nosec B603  # fixed program and arguments
-                    [OPENSSL, *_ENCRYPT, "-in", f"/dev/fd/{key_fd}"],
-                    stdout=subprocess.PIPE,
-                    env={"PATH": "/usr/bin:/bin", "LANG": "C"},
-                    pass_fds=(key_fd,),
-                    timeout=presence.TIMEOUT_S,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
-                raise _error(
-                    contract.Exit.APPROVAL,
-                    f"openssl did not encrypt the app key ({type(error).__name__}).",
-                ) from error
-        if done.returncode == 0 and usable_key(done.stdout):
-            return done.stdout
-    raise _error(contract.Exit.APPROVAL, "No passphrase was set for the app key.")
+        first = presence.read_hidden("cabin1: passphrase: ")
+        again = None if first is None else presence.read_hidden("cabin1: same again: ")
+        if first is None or again is None:
+            raise none
+        typed = first.encode("utf-8", "surrogateescape")
+        if first != again:
+            problem: str | None = "the two are not the same"
+        else:
+            problem = passphrase_problem(typed)
+        if problem is None:
+            return typed
+        print(f"cabin1: {problem}.", file=sys.stderr, flush=True)
+    raise none
+
+
+def encrypt_key(key: bytes, passphrase: bytes) -> bytes:
+    """Encrypt a private key with a passphrase of the owner.
+
+    Key and passphrase go to openssl through pipes, and the result comes out
+    through one, so that the key is never on disk unencrypted and the passphrase
+    never in an argument, a variable of the environment or a file.
+    """
+    failed = _error(contract.Exit.ERROR, "openssl did not encrypt the app key.")
+    with _pipe(key) as key_fd, _pipe(passphrase + b"\n") as word_fd:
+        try:
+            done = subprocess.run(  # nosec B603  # fixed program and arguments
+                [OPENSSL, *_ENCRYPT, "-in", f"/dev/fd/{key_fd}"]
+                + ["-passout", f"fd:{word_fd}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                pass_fds=(key_fd, word_fd),
+                timeout=_ENCRYPT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise failed from error
+    if done.returncode != 0 or not usable_key(done.stdout):
+        raise failed
+    return done.stdout
 
 
 def _segment(data: bytes) -> str:
@@ -475,7 +566,7 @@ def app_jwt(app: App) -> str:
         _segment(json.dumps(part, separators=(",", ":")).encode("ascii"))
         for part in parts
     )
-    return f"{head}.{_segment(sign(app.key, head.encode('ascii')))}"
+    return f"{head}.{_segment(sign(app.key, head.encode('ascii'), app.passphrase))}"
 
 
 # --- A new app ---------------------------------------------------------------

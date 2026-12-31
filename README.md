@@ -78,8 +78,11 @@ terminal; they are not for agents. You need github.com, and `cabin1 setup` done.
    cabin1 setup github-app
    ```
 
-   You choose a passphrase for the App's key. Make it a strong one: the macOS
-   tool that encrypts the key protects it only lightly against guessing.
+   First you choose a passphrase of at least 12 characters for the App's key.
+   Use a long, generated one: the macOS tool that encrypts the key protects it
+   only lightly against guessing. To take it from a password manager instead of
+   typing it, add `--passphrase-fd 3 3< <(YOUR-COMMAND)`; `publish` accepts the
+   same.
 
 4. **Branch protection, optional.** It requires a pull request for the default
    branch. It needs a short-lived token that cabin1 does not store, and GitHub

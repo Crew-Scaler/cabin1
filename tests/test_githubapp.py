@@ -15,6 +15,7 @@ import html.parser
 import http.client
 import io
 import json
+import os
 import re
 import shutil
 import stat
@@ -47,11 +48,6 @@ CODE = "-".join(("one", "time", "code", "of", "this", "test"))
 _OPENSSL = """#!/bin/sh
 echo "$*" >> '{calls}'
 case "$1" in
-pkcs8)
-    case "$*" in
-    *-topk8*) exec {tool} "$@" -passout pass:{passphrase} ;;
-    esac
-    ;;
 dgst)
     shift
     exec {tool} dgst -passin pass:{passphrase} "$@"
@@ -68,6 +64,14 @@ def app_key() -> str:
         [OPENSSL, "genrsa", "2048"], capture_output=True, check=True, timeout=60
     )
     return done.stdout.decode("ascii")
+
+
+def line(text: str) -> str:
+    """Return the number of a descriptor that holds one line."""
+    reading, writing = os.pipe()
+    os.write(writing, f"{text}\n".encode())
+    os.close(writing)
+    return str(reading)
 
 
 class FakeGitHub:
@@ -259,6 +263,9 @@ class Case(HostCase):
         self.patch(githubapp, "open_browser", self.browser.open)
         self.patch(githubapp, "ask", self.ask)
         self.patch(protection, "read_token", self.read_token)
+        self.typed: list[str | None] = []
+        self.hidden: list[str] = []
+        self.patch(presence, "read_hidden", self.read_hidden)
 
     def ask(self, prompt: str) -> str:
         """Answer what the owner is asked."""
@@ -270,6 +277,11 @@ class Case(HostCase):
         if "[y/N]" in prompt:
             return self.answers["protect"]
         return ""
+
+    def read_hidden(self, prompt: str) -> str | None:
+        """Give what the owner types without it being shown."""
+        self.hidden.append(prompt)
+        return self.typed.pop(0) if self.typed else PASSPHRASE
 
     def read_token(self, prompt: str) -> str | None:
         """Give the token that the owner pastes."""
@@ -513,14 +525,25 @@ class Refused(Case):
         self.assertEqual(data["changed"], "no")
         self.assertEqual((self.browser.opened, self.asked), ([], []))
 
+    def test_no_passphrase_means_github_is_not_asked(self) -> None:
+        """It is asked for first, so that no unused App is left behind."""
+        short = ["elevenchars"] * 2
+        for typed in ([None], [PASSPHRASE, None], short * 3, ["", ""] * 3):
+            with self.subTest(typed=typed):
+                self.typed = list(typed)
+                data = self.run_setup(code=9)
+                self.assertEqual((data["changed"], self.browser.opened), ("no", []))
+                self.assertEqual(self.stored(), [])
+
     def test_an_empty_passphrase(self) -> None:
         """A key that opens with nothing is not stored."""
         self.patch(github, "encrypt_key", self.encrypt_with_nothing)
         self.refused()
 
     @staticmethod
-    def encrypt_with_nothing(key: bytes) -> bytes:
-        """Encrypt as openssl does if only Return is typed."""
+    def encrypt_with_nothing(key: bytes, passphrase: bytes) -> bytes:
+        """Encrypt as openssl does with an empty passphrase."""
+        del passphrase
         done = subprocess.run(  # nosec B603  # fixed program, a test key
             [OPENSSL, "pkcs8", "-topk8", "-v2", "aes-256-cbc", "-passout", "pass:"],
             input=key,
@@ -584,6 +607,36 @@ class Stored(Case):
         self.assertIn("-in /dev/fd/", encrypting[0])
         self.assertIn("-v2 aes-256-cbc", encrypting[0])
 
+    def test_the_passphrase_is_asked_once(self) -> None:
+        """Twice to type it; the installations are checked without it."""
+        self.approve(one=f"https://github.com/{OWNER}/one.git")
+        locked: list[bool] = []
+        sign = github.sign
+
+        def note(key: bytes, message: bytes, given: bytes | None = None) -> bytes:
+            locked.append(github.encrypted(key))
+            return sign(key, message, given)
+
+        self.patch(github, "sign", note)
+        self.run_setup()
+        self.assertEqual(len(self.hidden), 2, self.hidden)
+        self.assertEqual(locked, [False])
+        calls = self.openssl_calls.read_text("utf-8")
+        self.assertNotIn(PASSPHRASE, calls)
+
+    def test_the_passphrase_of_a_descriptor(self) -> None:
+        """Nothing is asked, and the key is stored encrypted with it."""
+        self.run_setup("--passphrase-fd", line(PASSPHRASE))
+        self.assertEqual(self.hidden, [])
+        key = (self.app_folder() / "key.pem").read_bytes()
+        self.assertTrue(github.usable_key(key))
+
+    def test_a_short_passphrase_of_a_descriptor(self) -> None:
+        """Refused before GitHub is asked for an app."""
+        data = self.run_setup("--passphrase-fd", line("elevenchars"), code=2)
+        self.assertEqual((data["changed"], self.browser.opened), ("no", []))
+        self.assertEqual(self.stored(), [])
+
     def test_the_audit_log(self) -> None:
         """What was done is noted, without a secret."""
         self.run_setup()
@@ -614,7 +667,7 @@ class Stored(Case):
         """The app is stored; the report says unknown."""
         self.approve(here=f"https://github.com/{OWNER}/here")
 
-        def fail(_key: bytes, _message: bytes) -> bytes:
+        def fail(_key: bytes, _message: bytes, _given: bytes | None) -> bytes:
             raise contract.CabinError(
                 contract.Exit.APPROVAL, "No signature.", next="ask_owner"
             )

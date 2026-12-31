@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import getpass
 import hashlib
 import os
 import pwd
@@ -30,6 +31,7 @@ import re
 import secrets
 import subprocess  # nosec B404  # runs ssh-keygen of macOS only
 import sys
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
@@ -193,6 +195,23 @@ def _run(
     except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         name = type(error).__name__
         raise _refused(f"{TOOL} did not run to its end ({name})") from error
+
+
+def read_hidden(prompt: str) -> str | None:
+    """Read what is not shown at the terminal; None if the owner ends the input."""
+    try:
+        with warnings.catch_warnings():
+            # Without this getpass would go on and show what is typed.
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass(prompt)
+    except getpass.GetPassWarning as error:
+        raise contract.CabinError(
+            contract.Exit.APPROVAL,
+            "It cannot be typed hidden here; nothing was read.",
+            next=contract.ASK_OWNER,
+        ) from error
+    except (EOFError, KeyboardInterrupt):
+        return None
 
 
 def _no_pipe() -> contract.CabinError:

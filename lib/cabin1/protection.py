@@ -15,10 +15,8 @@ hand are printed, and ending the input skips it.
 
 from __future__ import annotations
 
-import getpass
 import re
 import sys
-import warnings
 from typing import Any
 
 from cabin1 import contract, github, presence, repos, state
@@ -70,19 +68,7 @@ def _say(text: str) -> None:
 
 def read_token(prompt: str) -> str | None:
     """Read a token that is not shown; None if the owner ends the input."""
-    try:
-        with warnings.catch_warnings():
-            # Without this getpass would go on and show what is typed.
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            return getpass.getpass(prompt)
-    except getpass.GetPassWarning as error:
-        raise contract.CabinError(
-            contract.Exit.APPROVAL,
-            "The token cannot be typed hidden here; nothing was read.",
-            next=contract.ASK_OWNER,
-        ) from error
-    except (EOFError, KeyboardInterrupt):
-        return None
+    return presence.read_hidden(prompt)
 
 
 def _explained(repository: str) -> str:

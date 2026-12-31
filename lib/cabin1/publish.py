@@ -21,6 +21,7 @@ No installation ID is configured. At each publish the owner shows presence
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -341,12 +342,15 @@ class _Work:
 # --- The command -------------------------------------------------------------
 
 
-def _send(ctx: contract.Context, project: str, digest: str) -> dict[str, Any]:
+def _send(
+    ctx: contract.Context, project: str, digest: str, passphrase: bytes | None
+) -> dict[str, Any]:
     """Check everything on the host, then publish with a token of the app."""
     approval = _approval(project, digest, ctx.warnings)
     approved = candidate.load(project, digest, ctx.warnings)
     owner, name = github.repository(approved.url)
     app = github.load_app(owner, ctx.warnings)
+    app = dataclasses.replace(app, passphrase=passphrase)
     # From here on the passphrase is asked for and GitHub is reached.
     jwt = github.app_jwt(app)
     where = github.installation(app, jwt, owner, name)
@@ -376,6 +380,9 @@ def _audit(
 def _publish(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
     digest: str = ctx.args["hash"]
+    descriptor = ctx.args["passphrase_fd"]
+    # Read before anything is opened that could take the number of the descriptor.
+    given = None if descriptor is None else github.read_passphrase(descriptor)
     presence.require(f"publish candidate {digest[:12]} of project {project} to GitHub")
     repeat = _again("publish", project, digest)
     lock = contract.paths().locks / f"publish-{digest}.lock"
@@ -388,7 +395,7 @@ def _publish(ctx: contract.Context) -> dict[str, Any]:
                 retryable=True,
             )
         try:
-            done = _send(ctx, project, digest)
+            done = _send(ctx, project, digest, given)
         except contract.CabinError as error:
             if error.retryable:
                 error.next = repeat
@@ -413,5 +420,6 @@ COMMANDS = (
         lock=contract.Lock.NONE,
         steps=("commit", "branch", "pull"),
         check=_check,
+        extra=(github.PASSPHRASE_FD,),
     ),
 )

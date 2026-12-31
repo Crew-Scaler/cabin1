@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import io
 import json
+import os
 import unittest
 from collections.abc import Iterator
 from typing import Any
@@ -133,6 +134,7 @@ class PublishCase(CandidateCase):
         self.signed: list[bytes] = []
         self.patch(contract, "CLOCK", self.clock)
         self.patch(github, "send", self.hub.send)
+        self.passphrases: list[bytes | None] = []
         self.patch(github, "sign", self.sign)
         self.patch(presence, "require", self.asked.append)
         self.patch(approvals, "load", self.approvals.load)
@@ -144,9 +146,12 @@ class PublishCase(CandidateCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def sign(self, key: bytes, message: bytes) -> bytes:
+    def sign(
+        self, key: bytes, message: bytes, passphrase: bytes | None = None
+    ) -> bytes:
         """Stand for the owner typing the passphrase."""
         del key
+        self.passphrases.append(passphrase)
         self.signed.append(message)
         return b"signature"
 
@@ -154,9 +159,12 @@ class PublishCase(CandidateCase):
         """Approve the candidate now."""
         self.approvals.approve(self.made.digest)
 
-    def publish(self, digest: str = "", project: str = PROJECT) -> Ran:
+    def publish(
+        self, digest: str = "", project: str = PROJECT, extra: tuple[str, ...] = ()
+    ) -> Ran:
         """Run ``cabin1 publish`` and check its one JSON object."""
         argv = ["publish", "--project", project, "--hash", digest or self.made.digest]
+        argv += extra
         registry = contract.Registry.of(publish.COMMANDS)
         out = io.StringIO()
         with contextlib.redirect_stderr(io.StringIO()):
@@ -395,9 +403,9 @@ class Approval(PublishCase):
         """The time is looked at again when publishing really starts."""
         self.approve()
 
-        def slow(key: bytes, message: bytes) -> bytes:
+        def slow(key: bytes, message: bytes, given: bytes | None = None) -> bytes:
             self.clock.value += HOUR
-            return self.sign(key, message)
+            return self.sign(key, message, given)
 
         with mock.patch.object(github, "sign", slow):
             ran = self.publish()
@@ -625,6 +633,49 @@ class ExistingRepository(PublishCase):
         del self.hub.answers["branch"]
         self.good()
         self.published_once()
+
+
+class PassphraseOfADescriptor(PublishCase):
+    """``--passphrase-fd``: a password manager gives the passphrase (GD-5)."""
+
+    def given(self, content: bytes) -> tuple[str, str]:
+        """Return the option with a descriptor that holds this."""
+        reading, writing = os.pipe()
+        os.write(writing, content)
+        os.close(writing)
+        return "--passphrase-fd", str(reading)
+
+    def test_it_is_handed_on_and_presence_is_still_asked(self) -> None:
+        """One line, without its end."""
+        self.approve()
+        ran = self.publish(extra=self.given(b"from-a-manager\r\nmore\n"))
+        self.assertEqual(ran.code, 0, ran.data)
+        self.assertEqual(self.passphrases, [b"from-a-manager"])
+        self.assertEqual(len(self.asked), 1)
+        self.published_once()
+
+    def test_without_the_option_openssl_asks(self) -> None:
+        """No passphrase is passed on."""
+        self.approve()
+        self.good()
+        self.assertEqual(self.passphrases, [None])
+
+    def test_what_cannot_be_used(self) -> None:
+        """Exit code 2, and nothing is published."""
+        self.approve()
+        for name, extra in (
+            ("a standard stream", ("--passphrase-fd", "0")),
+            ("not open", ("--passphrase-fd", "987")),
+            ("empty", self.given(b"\n")),
+            ("too long", self.given(b"x" * 300 + b"\n")),
+            # openssl would stop reading at the zero byte.
+            ("a zero byte", self.given(b"a\x00long-enough-phrase\n")),
+        ):
+            with self.subTest(name=name):
+                ran = self.publish(extra=extra)
+                self.assertEqual(ran.code, 2, ran.data)
+                self.assertEqual(self.passphrases, [])
+                self.nothing_published()
 
 
 class BaseOnTheTarget(PublishCase):

@@ -195,6 +195,7 @@ def hash_command(
     lock: contract.Lock,
     steps: tuple[str, ...],
     check: Callable[[Mapping[str, Any]], str | None],
+    extra: tuple[contract.Option, ...] = (),
 ) -> contract.Command:
     """Describe ``approve`` or ``publish``: the owner names a candidate.
 
@@ -208,6 +209,7 @@ def hash_command(
         options=(
             contract.Option("--project", contract.Kind.PROJECT, required=True),
             contract.Option("--hash", required=True),
+            *extra,
         ),
         example=("--project", "t-1", "--hash", "0" * 64),
         owner_only=True,

@@ -6,6 +6,15 @@ updated: 2026-12-31T14:54:12Z
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
 
+## Revision 17, 2026-12-31
+
+Approved by the owner at gate GD-5, with a minimum length of 12 characters.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| `--passphrase-fd N` on `setup github-app` and `publish`; no Keychain storage | A password manager can give a long passphrase; a Keychain item would be readable without the owner | 13 |
+| cabin1 asks for a new passphrase before it opens GitHub; it has at least 12 characters; no time limit while it is typed | A time limit ran out after GitHub had made the App, which was then left unused | 13 |
+
 ## Revision 16, 2026-12-31
 
 Approved by the owner at gate GD-4, with one change: branch protection is optional.

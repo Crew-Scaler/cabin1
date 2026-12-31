@@ -657,7 +657,7 @@ def _steps(
         ctx.warn(f"Add {bin_dir()} to PATH to run cabin1 by its name.")
     data = {
         "actions": actions,
-        "sbx": {"version": version, "installed": installed},
+        "sbx": {"version": version, "installed_now": installed},
         "image": image,
         "release": {"id": record.get("cabin1", {}).get("release")},
         "restart_needed": restart,
