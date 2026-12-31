@@ -637,6 +637,9 @@ class Limits:
     copy_out_max_entries: int
     copy_out_max_depth: int
     copy_out_max_path_bytes: int
+    publish_max_file_bytes: int
+    approval_start_s: int
+    approval_finish_s: int
     sbx_timeout_s: int
     sbx_kill_after_s: int
     sbx_attempts: int

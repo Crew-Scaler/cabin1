@@ -543,6 +543,9 @@ class SharedTest(unittest.TestCase):
         parsed = contract.Limits.from_json(data)
         self.assertEqual(parsed.job_output_max_bytes, 64 * 2**20)
         self.assertEqual(parsed.copy_out_max_bytes, 2**30)
+        self.assertEqual(parsed.publish_max_file_bytes, 100 * 2**20)
+        self.assertEqual(parsed.approval_start_s, 3600)
+        self.assertEqual(parsed.approval_finish_s, 24 * 3600)
 
     def test_images_lock(self) -> None:
         """The shipped file names one image; earlier ones may be listed."""

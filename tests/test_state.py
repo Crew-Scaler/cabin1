@@ -484,7 +484,13 @@ class LimitsTest(StateTest):
 
     def test_output_sizes_can_only_be_tightened(self) -> None:
         """The limits of job output and of copying out (design 9)."""
-        names = ("job_output_max_bytes", "copy_out_max_bytes")
+        names = (
+            "job_output_max_bytes",
+            "copy_out_max_bytes",
+            "publish_max_file_bytes",
+            "approval_start_s",
+            "approval_finish_s",
+        )
         self.configure({"limits": {name: 2**50 for name in names}})
         self.assertEqual(state.load_limits(), SHIPPED)
         self.configure({"limits": {name: 1000 for name in names}})

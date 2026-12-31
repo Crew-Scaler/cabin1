@@ -720,6 +720,14 @@ class LimitTest(CandidateCase):
             error = self.refused({"big": b"x" * 1001})
         self.assertEqual(error.data["problems"][0]["path"], "big")
 
+    def test_a_configured_limit_for_a_file(self) -> None:
+        """The owner can lower the size of a single file (design 12.2)."""
+        self.configure(publish_max_file_bytes=1000)
+        self.assertEqual(len(self.build({"fits": b"x" * 1000}).changes), 1)
+        shutil.rmtree(contract.paths().candidates)
+        error = self.refused({"big": b"x" * 1001})
+        self.assertIn("publish_max_file_bytes", error.message)
+
     def test_broken_lfs_pointers(self) -> None:
         """A damaged pointer, and a new one, which has no content behind it."""
         head = b"version https://git-lfs.github.com/spec/v1\n"
@@ -883,6 +891,21 @@ class StoredTest(CandidateCase):
                 self.assertEqual(made.digest, first.digest)
                 loaded = candidate.load(PROJECT, made.digest, self.warnings)
                 self.assertEqual(loaded.base_findings, count)
+
+    def test_the_test_results_are_kept_and_not_hashed(self) -> None:
+        """approve shows them; they do not change the candidate."""
+        first = self.made()
+        self.assertIsNone(first.tests)
+        found = {"ran": True, "exit_code": 1}
+        made = replace(first, tests=found)
+        candidate.save(made)
+        loaded = candidate.load(PROJECT, first.digest, self.warnings)
+        self.assertEqual(loaded.tests, found)
+        path = self.record(first.digest)
+        record = json.loads(path.read_text("utf-8"))
+        record["tests"] = ["passed"]
+        path.write_text(json.dumps(record), "utf-8")
+        self.assert_not_loaded(first.digest, contract.Exit.APPROVAL)
 
     def test_only_a_saved_candidate_is_found(self) -> None:
         """Unknown, unsaved, of another project, and not a hash."""

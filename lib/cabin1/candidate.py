@@ -17,12 +17,15 @@ that failed a check; ``sweep`` drops what an interrupted ``submit`` left.
 
 ``approve``: ``load``, ``diff``, ``hidden_characters`` and the fields.
 
+``submit`` also sets ``tests`` then, to what the test sandbox found, as an
+object that JSON can hold.
+
 ``publish``: ``load``, which computes the tree and the candidate hash again, then
 the fields, ``changes`` and ``blobs``.
 
 The candidate hash covers the repository (name and URL), base commit, tree,
 target branch, commit message, and pull request title and text. ``ignored``,
-``kept`` and ``base_findings`` are only shown: they are not covered.
+``kept``, ``base_findings`` and ``tests`` are only shown: they are not covered.
 
 A candidate is ``candidates/PROJECT/HASH``: ``candidate.json`` and a bare
 repository with the new objects, which reads those of the base commit from the
@@ -125,6 +128,7 @@ class Candidate:
     ``kept`` are new paths of the sandbox that were left out, with why the base
     commit is kept there. ``base_findings`` is the number of places the scan of
     ``submit`` found in the base commit, or None if it was not counted.
+    ``tests`` is what its test sandbox found, or None if nothing was recorded.
     """
 
     digest: str  # the candidate hash
@@ -141,6 +145,7 @@ class Candidate:
     kept: tuple[tuple[str, str], ...]
     highlighted: tuple[str, ...]
     base_findings: int | None = None
+    tests: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -202,10 +207,12 @@ def _unsafe(project: str, found: Sequence[paths.Problem]) -> contract.CabinError
     )
 
 
-def _over(project: str, what: str, limit: int) -> contract.CabinError:
+def _over(
+    project: str, what: str, limit: int, name: str = "copy_out_max_bytes"
+) -> contract.CabinError:
     return _error(
         contract.Exit.REFUSED,
-        f"Refused: {what} more than copy_out_max_bytes ({limit} bytes).",
+        f"Refused: {what} more than {name} ({limit} bytes).",
         execute.look(project),
     )
 
@@ -428,6 +435,9 @@ def _checked(
     for info in members:
         # pylint: disable-next=protected-access  # the limits of cp
         copy._check_reach(sandbox, info, limits)
+        if info.isreg() and info.size > limits.publish_max_file_bytes:
+            most = limits.publish_max_file_bytes
+            raise _over(project, "a file is", most, "publish_max_file_bytes")
         total += info.size if info.isreg() else 0
         if total > limits.copy_out_max_bytes:
             what = "the unpacked files are together"
@@ -852,6 +862,7 @@ def save(candidate: Candidate) -> None:
         "ignored": list(candidate.ignored),
         "kept": [list(pair) for pair in candidate.kept],
         "base_findings": candidate.base_findings,
+        "tests": None if candidate.tests is None else dict(candidate.tests),
     }
     state.write_record(_record(candidate.project, candidate.digest), record)
 
@@ -875,6 +886,12 @@ def _count(value: Any) -> int | None:
         return None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise TypeError("not a count")
+    return value
+
+
+def _results(value: Any) -> dict[str, Any] | None:
+    if value is not None and not isinstance(value, dict):
+        raise TypeError("not an object")
     return value
 
 
@@ -909,6 +926,7 @@ def _parse(record: Mapping[str, Any]) -> _Stored:
         kept=tuple((path, why) for path, why in _rows(record["kept"], 2)),
         highlighted=(),
         base_findings=_count(record["base_findings"]),
+        tests=_results(record["tests"]),
     )
     changes: dict[str, tuple[str, str] | None] = {
         path: (mode, blob) if mode or blob else None
