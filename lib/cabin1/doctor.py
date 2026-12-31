@@ -3,6 +3,9 @@
 Exit code 3 for a failed host requirement (design section 3), else 8 for a
 blocked check (section 6). Repaired and warning findings are reported only.
 What cannot be checked is listed in ``unchecked``, never passed in silence.
+
+Missing publishing setup is a warning that names its command (design 13); it is
+found from the files alone, without a key or a passphrase.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from cabin1 import contract, defaults, operations, sbx, setup, state
+from cabin1 import contract, defaults, githubapp, operations, sbx, setup, state
 
 # Checks whose failure is a missing prerequisite (exit code 3).
 REQUIREMENTS = frozenset(
@@ -360,6 +363,7 @@ def _examine(ctx: contract.Context) -> _Report:
         report.data["disk"]["sbx_bytes"] = sum(s.get("size", 0) for s in summaries)
     _records(ctx, report)
     _installed(ctx, report)
+    report.findings += githubapp.publishing_findings(ctx.warnings)
     return report
 
 

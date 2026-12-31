@@ -415,6 +415,9 @@ class CommandTest(unittest.TestCase):
                 ("backup prune", None),
                 ("rm", "--without-backup"),
                 ("setup", "--update-sbx"),
+                ("setup approval-key", None),
+                ("setup github-app", None),
+                ("setup branch-protection", None),
             },
         )
 

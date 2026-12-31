@@ -150,6 +150,14 @@ def lookup(name: str, warnings: list[str]) -> Repo:
     return Repo(name, entry["url"], entry.get("branch"))
 
 
+def approved(warnings: list[str]) -> list[Repo]:
+    """Return every approved repository, in the order of the names."""
+    return [
+        Repo(name, entry["url"], entry.get("branch"))
+        for name, entry in sorted(_entries(warnings).items())
+    ]
+
+
 # --- Git ---------------------------------------------------------------------
 
 

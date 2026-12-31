@@ -925,6 +925,9 @@ DESIGN_COMMANDS: dict[tuple[str, str | None], tuple[Lock, bool]] = {
     ("backup prune", None): (Lock.EXCLUSIVE, True),
     ("rm", "--without-backup"): (Lock.EXCLUSIVE, True),
     ("setup", "--update-sbx"): (Lock.NONE, True),
+    ("setup approval-key", None): (Lock.NONE, True),
+    ("setup github-app", None): (Lock.NONE, True),
+    ("setup branch-protection", None): (Lock.NONE, True),
 }
 
 

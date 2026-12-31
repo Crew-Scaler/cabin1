@@ -148,7 +148,10 @@ def _pinned() -> str:
     """
     handle = key_file()
     public = handle.with_name(handle.name + ".pub")
-    missing = f"no approval key is set up at {handle} and {public.name}"
+    missing = (
+        f"no approval key is set up at {handle} and {public.name} (the owner runs "
+        "`cabin1 setup approval-key`)"
+    )
     if not handle.is_file() or not public.is_file():
         raise _refused(missing)
     try:

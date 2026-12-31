@@ -605,6 +605,48 @@ class BuildRecordTest(InstallCase):
                 self.refuses_record(record, "cannot be read")
 
 
+class PublishingTest(SetupCase):
+    """T-95: what publishing still needs (design 13 and 15); it never blocks."""
+
+    def test_each_missing_step_is_named(self) -> None:
+        """With its command; branch protection as optional. No prompt, exit 0."""
+        data = self.setup_host()
+        publishing = data["publishing"]
+        self.assertEqual(
+            [(step["check"], step["command"]) for step in publishing["missing"]],
+            [
+                ("approval-key-missing", "cabin1 setup approval-key"),
+                ("github-app-missing", "cabin1 setup github-app"),
+            ],
+        )
+        for step in publishing["missing"]:
+            self.assertIn(step["message"], data["warnings"])
+        self.assertEqual(
+            publishing["branch_protection"],
+            {
+                "optional": True,
+                "command": "cabin1 setup branch-protection --repo NAME",
+            },
+        )
+        self.assertEqual(self.setup_host()["changed"], "no")
+
+    def test_steps_that_are_done(self) -> None:
+        """Nothing is named that is there."""
+        for name in ("approval-key", "approval-key.pub"):
+            (self.made.state / name).write_text("stand-in\n", "utf-8")
+        data = self.setup_host()
+        self.assertEqual(
+            [step["check"] for step in data["publishing"]["missing"]],
+            ["github-app-missing"],
+        )
+
+    def test_it_is_named_also_when_setup_is_refused(self) -> None:
+        """A failed setup still says what publishing needs."""
+        (self.local / "bin/cabin1").write_text("mine\n", "utf-8")
+        data = self.setup_host(8)
+        self.assertEqual(len(data["publishing"]["missing"]), 2)
+
+
 class SeamTest(unittest.TestCase):
     """The real download and the real signature check, without a network."""
 

@@ -19,7 +19,7 @@ from unittest import mock
 
 from kit import common, env, jsoncheck, snapshot
 
-from cabin1 import contract, defaults, doctor, locks, setup
+from cabin1 import contract, defaults, doctor, githubapp, locks, setup
 from cabin1 import state as records
 
 NAME = "cabin1-t-1"
@@ -487,6 +487,138 @@ class ReleaseTest(DoctorCase):
         (self.made.state / "install.json").write_text("{", "utf-8")
         data = self.doctor(8)
         self.assertIn("install-record", checks(data, "blocked"))
+
+
+def publishing(data: dict[str, Any]) -> dict[str, str]:
+    """Return the publishing findings: check and message."""
+    names = ("approval-key-missing", "github-app-missing", "github-app-key")
+    return {f["check"]: f["message"] for f in data["findings"] if f["check"] in names}
+
+
+class PublishingTest(DoctorCase):
+    """T-95: missing publishing setup is named, and never blocks (design 6)."""
+
+    def approve(self) -> None:
+        """Register a repository of a made-up account."""
+        entry = {"url": "https://github.com/Example-Owner/demo", "branch": None}
+        record = {"format": 1, "repos": {"demo": entry}}
+        (self.made.state / "repos.json").write_text(json.dumps(record), "utf-8")
+
+    def approval_key(self) -> None:
+        """Put the two files of an approval key in place."""
+        for name in ("approval-key", "approval-key.pub"):
+            (self.made.state / name).write_text("stand-in\n", "utf-8")
+
+    def app(self, mode: int = 0o600, label: str = "ENCRYPTED PRIVATE KEY") -> None:
+        """Put the app of the account in place, with a stand-in for its key."""
+        folder = self.made.state / "github-apps" / "example-owner"
+        folder.mkdir(parents=True, exist_ok=True)
+        record = {"format": 1, "app_id": 1}
+        (folder / "app.json").write_text(json.dumps(record), "utf-8")
+        dashes = "-" * 5
+        lines = [f"{dashes}{word} {label}{dashes}" for word in ("BEGIN", "END")]
+        key = folder / "key.pem"
+        key.write_text("\nbm90IGEga2V5\n".join(lines) + "\n", "utf-8")
+        key.chmod(mode)
+
+    def found(self) -> dict[str, str]:
+        """Run doctor on the prepared host; its publishing findings."""
+        data = self.doctor()
+        self.assertEqual(checks(data, "blocked"), set())
+        for message in publishing(data).values():
+            self.assertIn(message, data["warnings"])
+        self.assertNotIn("branch-protection", json.dumps(data))
+        return publishing(data)
+
+    def test_nothing_is_set_up(self) -> None:
+        """Both steps, each with its command."""
+        self.set_up()
+        for approved in (False, True):
+            with self.subTest(approved=approved):
+                if approved:
+                    self.approve()
+                found = self.found()
+                self.assertEqual(
+                    set(found), {"approval-key-missing", "github-app-missing"}
+                )
+                self.assertIn(
+                    "`cabin1 setup approval-key`", found["approval-key-missing"]
+                )
+                self.assertIn("`cabin1 setup github-app`", found["github-app-missing"])
+        self.assertIn("Example-Owner", found["github-app-missing"])
+
+    def test_one_step_at_a_time(self) -> None:
+        """Each warning goes away with its step."""
+        self.set_up()
+        self.approve()
+        self.app()
+        self.assertEqual(set(self.found()), {"approval-key-missing"})
+        self.approval_key()
+        self.assertEqual(self.found(), {})
+
+    def test_half_an_approval_key(self) -> None:
+        """One file is not a key."""
+        self.set_up()
+        self.approve()
+        self.app()
+        (self.made.state / "approval-key.pub").write_text("stand-in\n", "utf-8")
+        self.assertEqual(set(self.found()), {"approval-key-missing"})
+
+    def test_an_app_key_that_others_can_read_or_that_is_plain(self) -> None:
+        """Both are warnings that name the command."""
+        self.set_up()
+        self.approve()
+        self.approval_key()
+        for mode, label in ((0o640, "ENCRYPTED PRIVATE KEY"), (0o600, "PRIVATE KEY")):
+            with self.subTest(mode=oct(mode), label=label):
+                self.app(mode, label)
+                found = self.found()
+                self.assertEqual(set(found), {"github-app-key"})
+                self.assertIn("`cabin1 setup github-app`", found["github-app-key"])
+
+    def test_an_app_without_its_key(self) -> None:
+        """Not set up."""
+        self.set_up()
+        self.approve()
+        self.approval_key()
+        self.app()
+        (self.made.state / "github-apps/example-owner/key.pem").unlink()
+        self.assertEqual(set(self.found()), {"github-app-missing"})
+
+    def test_create_and_exec_still_work(self) -> None:
+        """Sandbox commands do not care about publishing."""
+        self.set_up()
+        self.approve()
+        for argv in (
+            ("create", "--project", "t-1"),
+            ("exec", "--project", "t-1", "--", "true"),
+        ):
+            result = self.made.run(*argv)
+            self.assertEqual(result.code, 0, result.stdout)
+        self.made.settle()
+
+    def test_no_key_and_no_passphrase(self) -> None:
+        """doctor only looks at the files; it starts no program for them."""
+        self.approve()
+        self.approval_key()
+        self.app()
+        with (
+            mock.patch.object(contract, "state_root", lambda: self.made.state),
+            mock.patch.object(subprocess, "run") as run,
+            mock.patch.object(subprocess, "Popen") as popen,
+        ):
+            self.assertEqual(githubapp.publishing_findings([]), [])
+        run.assert_not_called()
+        popen.assert_not_called()
+
+    def test_damaged_registry_and_record(self) -> None:
+        """What cannot be read is a warning, not a failed check."""
+        self.approval_key()
+        (self.made.state / "repos.json").write_text("{", "utf-8")
+        with mock.patch.object(contract, "state_root", lambda: self.made.state):
+            found = githubapp.publishing_findings([])
+        self.assertTrue(found)
+        self.assertEqual({f.effect for f in found}, {contract.Effect.WARNING})
 
 
 class PlatformTest(unittest.TestCase):

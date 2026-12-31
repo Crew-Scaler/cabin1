@@ -52,7 +52,8 @@ UNITS = {
     "P1": ("candidate",),
     "P2": ("submit",),
     "P3": ("approve", "approvals"),
-    "P4": ("publish", "github"),
+    "P4": ("publish", "github", "approve_publish"),
+    "P5": ("approvalkey", "githubapp", "protection", "setup", "doctor"),
 }
 
 

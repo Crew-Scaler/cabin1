@@ -6,14 +6,18 @@ folder by two files in ``github-apps/OWNER`` (OWNER in lower case):
 ``app.json``  ``{"format": 1, "app_id": 123456}``
 ``key.pem``   the private key of the app, encrypted with a passphrase
 
-``load_app`` is the only reader of them. The installation is not configured: it
-is looked up for the repository with the app's own token. The token that writes
-is for that one repository, with write access to contents and pull requests; a
-token that can do more is revoked and not used.
+``setup github-app`` writes them and ``load_app`` reads them for publishing.
+The installation is not configured: it is looked up for the repository with the
+app's own token. The token that writes is for that one repository, with write
+access to contents and pull requests; a token that can do more is revoked and not
+used.
 
-The private key never leaves ``openssl``, which asks for its passphrase in the
-terminal of the owner. No passphrase is taken from anywhere else. No answer of
-GitHub is redirected, and no token is in a message or a result.
+The private key is on disk only encrypted, and ``openssl`` asks for its
+passphrase in the terminal of the owner. No passphrase is taken from anywhere
+else. No answer of GitHub is redirected, and no token is in a message or a
+result.
+
+``setup branch-protection`` uses ``Repository`` with a token of the owner.
 """
 
 from __future__ import annotations
@@ -54,6 +58,12 @@ _URL = re.compile(
     rf"(?P<owner>{_ACCOUNT})/(?P<name>{_REPOSITORY})/?"
 )
 _SHA = r"[0-9a-f]{40}|[0-9a-f]{64}"
+# The code of an app manifest; it becomes a part of a path.
+_CODE = r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}"
+# How a new app key is encrypted.
+_ENCRYPT = ("pkcs8", "-topk8", "-v2", "aes-256-cbc")
+# How often openssl asks again after a passphrase that cannot be used.
+_PASSPHRASE_TRIES = 3
 # What the token is asked for, and all that it may come back with.
 _WANTED = {"contents": "write", "pull_requests": "write"}
 _ALLOWED = {
@@ -185,14 +195,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def send(method: str, path: str, token: str, body: bytes | None) -> Reply:
-    """Send one request to GitHub; no answer at all is exit code 10."""
+    """Send one request to GitHub; no answer at all is exit code 10.
+
+    Only the request that turns a manifest code into an app has no token.
+    """
     headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "User-Agent": "cabin1",
         "X-GitHub-Api-Version": "2022-11-28",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(
         API + path, data=body, headers=headers, method=method
     )
@@ -268,8 +282,11 @@ def app_folder(owner: str) -> Path:
     return contract.paths().github_apps / owner.lower()
 
 
-def _encrypted(key: bytes) -> bool:
-    """Tell whether this is one private key that needs a passphrase."""
+def encrypted(key: bytes) -> bool:
+    """Tell whether this is, by its form, one encrypted private key.
+
+    Only its header is looked at; no program runs and nothing is decrypted.
+    """
     if len(key) > _KEY_MOST or not key.isascii():
         return False
     lines = [line.rstrip("\r") for line in key.decode("ascii").strip().split("\n")]
@@ -302,6 +319,11 @@ def _opens_without_passphrase(key: bytes) -> bool:
     return done.returncode == 0
 
 
+def usable_key(key: bytes) -> bool:
+    """Tell whether this is one private key that needs a passphrase."""
+    return encrypted(key) and not _opens_without_passphrase(key)
+
+
 def load_app(owner: str, warnings: list[str]) -> App:
     """Return the app of an owner account; exit code 3 if it is not set up.
 
@@ -310,7 +332,10 @@ def load_app(owner: str, warnings: list[str]) -> App:
     """
     folder = app_folder(owner)
     record_file, key_file = folder / "app.json", folder / "key.pem"
-    missing = f"The GitHub App of account {owner} is not set up"
+    missing = (
+        f"The GitHub App of account {owner} is not set up (the owner runs "
+        "`cabin1 setup github-app`)"
+    )
     record = state.read_record(record_file, warnings)
     app_id = None if record is None else record.get("app_id")
     if not isinstance(app_id, int) or isinstance(app_id, bool) or app_id < 1:
@@ -326,7 +351,7 @@ def load_app(owner: str, warnings: list[str]) -> App:
             contract.Exit.PREREQUISITE,
             f"{missing}: its private key {key_file} cannot be read.",
         ) from error
-    if not _encrypted(key) or _opens_without_passphrase(key):
+    if not usable_key(key):
         raise _error(
             contract.Exit.PREREQUISITE,
             f"Refused: {key_file} is not one private key that is encrypted with a "
@@ -409,6 +434,44 @@ def sign(key: bytes, message: bytes) -> bytes:
     return done.stdout
 
 
+def encrypt_key(key: bytes) -> bytes:
+    """Encrypt a private key with a passphrase that openssl asks for.
+
+    The key goes in through a pipe and comes out through one, so that it is
+    never on disk unencrypted. openssl asks twice; after a passphrase that
+    cannot be used, it asks again.
+    """
+    if not presence.terminal():
+        raise _error(
+            contract.Exit.APPROVAL,
+            "The passphrase of the app key has to be typed at a terminal.",
+        )
+    for _ in range(_PASSPHRASE_TRIES):
+        print(
+            "cabin1: choose a passphrase for the GitHub App key",
+            file=sys.stderr,
+            flush=True,
+        )
+        with _pipe(key) as key_fd, _terminal_kept():
+            try:
+                done = subprocess.run(  # nosec B603  # fixed program and arguments
+                    [OPENSSL, *_ENCRYPT, "-in", f"/dev/fd/{key_fd}"],
+                    stdout=subprocess.PIPE,
+                    env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                    pass_fds=(key_fd,),
+                    timeout=presence.TIMEOUT_S,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+                raise _error(
+                    contract.Exit.APPROVAL,
+                    f"openssl did not encrypt the app key ({type(error).__name__}).",
+                ) from error
+        if done.returncode == 0 and usable_key(done.stdout):
+            return done.stdout
+    raise _error(contract.Exit.APPROVAL, "No passphrase was set for the app key.")
+
+
 def _segment(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -426,6 +489,25 @@ def app_jwt(app: App) -> str:
         for part in parts
     )
     return f"{head}.{_segment(sign(app.key, head.encode('ascii')))}"
+
+
+# --- A new app ---------------------------------------------------------------
+
+
+def convert_manifest(code: str) -> Mapping[str, Any]:
+    """Return the app that GitHub made for the code of a manifest.
+
+    The answer holds secrets; nothing of it is logged or put into an error.
+    """
+    if not re.fullmatch(_CODE, code):
+        raise _error(
+            contract.Exit.REFUSED, "GitHub sent a code in a form cabin1 refuses."
+        )
+    path = f"/app-manifests/{code}/conversions"
+    found = _call("POST", path, "", what="create the app")
+    if not isinstance(found, dict):
+        raise _unexpected()
+    return found
 
 
 # --- Installation and token --------------------------------------------------
@@ -530,8 +612,13 @@ def _pull(data: Any) -> Pull:
     )
 
 
+def _no_rulesets(reply: Reply) -> bool:
+    """Tell whether the plan of the account offers no rulesets for a repository."""
+    return reply.status == 403 and "upgrade to github" in _said(reply).lower()
+
+
 class Repository:
-    """One repository, used with an installation token."""
+    """One repository, used with an installation token or one of the owner."""
 
     def __init__(self, owner: str, name: str, token: str) -> None:
         self._owner = owner
@@ -545,6 +632,39 @@ class Repository:
     def _post(self, path: str, payload: Mapping[str, Any], what: str) -> Any:
         full = f"{self._root}/{path}"
         return _call("POST", full, self._token, payload, what=what)
+
+    def _ruleset_call(
+        self, method: str, query: str, payload: Mapping[str, Any] | None, what: str
+    ) -> Any:
+        """Return the answer, or None where GitHub offers no rulesets."""
+        body = None if payload is None else json.dumps(payload).encode("ascii")
+        reply = send(method, f"{self._root}/rulesets{query}", self._token, body)
+        if _no_rulesets(reply):
+            return None
+        if reply.status not in (200, 201):
+            raise _refusal(reply, what)
+        try:
+            return json.loads(reply.body.decode("utf-8"))
+        except (ValueError, RecursionError) as error:
+            raise _unexpected() from error
+
+    def rulesets(self) -> list[Mapping[str, Any]] | None:
+        """Return the rulesets of the repository itself, or None if it has none
+        to offer.
+        """
+        query = "?includes_parents=false&per_page=100"
+        found = self._ruleset_call("GET", query, None, "list the rulesets")
+        if found is None:
+            return None
+        if not isinstance(found, list) or not all(
+            isinstance(one, dict) for one in found
+        ):
+            raise _unexpected()
+        return found
+
+    def create_ruleset(self, ruleset: Mapping[str, Any]) -> bool:
+        """Add a ruleset; False where GitHub offers none."""
+        return self._ruleset_call("POST", "", ruleset, "add the ruleset") is not None
 
     def default_branch(self) -> str:
         """Return the name of the default branch."""

@@ -5,6 +5,10 @@ defaults that may be applied without the owner, looks for the pinned image and
 installs cabin1 itself as one release unit. It never replaces an installed sbx,
 never removes a rule and never restarts the daemon.
 
+Agents run it, so it never asks anybody: in ``publishing`` its result, also that
+of a refusal, names each step that publishing still needs with the command that
+the owner types, and branch protection as optional (design 13).
+
 The releases of sbx are named in ``share/policy.json``, per platform
 such as ``darwin-arm64``: ``version``, ``archive`` and ``checksums`` (addresses
 below ``RELEASES``), ``app`` (the signed app in the archive) and ``binary``
@@ -35,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from cabin1 import contract, defaults, locks, sbx, state
+from cabin1 import contract, defaults, githubapp, locks, sbx, state
 
 # The signing identity and the release location (design section 3).
 TEAM_ID = "9BNSXJN65R"
@@ -672,6 +676,22 @@ def _steps(
     )
 
 
+def _publishing(ctx: contract.Context) -> dict[str, Any]:
+    """Name what publishing still needs; a warning, never a failed setup."""
+    missing = []
+    for finding in githubapp.publishing_findings(ctx.warnings):
+        ctx.warn(finding.message)
+        command = githubapp.STEP_COMMANDS.get(finding.check)
+        if command:
+            step = {"check": finding.check, "command": command}
+            missing.append({**step, "message": finding.message})
+    optional = {
+        "optional": True,
+        "command": "cabin1 setup branch-protection --repo NAME",
+    }
+    return {"missing": missing, "branch_protection": optional}
+
+
 def _setup(ctx: contract.Context) -> dict[str, Any]:
     """Run ``setup``; only one at a time."""
     limits = state.load_limits()
@@ -687,12 +707,14 @@ def _setup(ctx: contract.Context) -> dict[str, Any]:
             )
         actions: list[str] = []
         code = contract.Exit.ERROR
+        publishing = _publishing(ctx)
         try:
             data = _steps(ctx, limits, actions)
             code = contract.Exit.OK
-            return data
+            return {**data, "publishing": publishing}
         except contract.CabinError as error:
             code = error.code
+            error.data["publishing"] = publishing
             raise
         finally:
             if ctx.changed is not contract.Changed.NO:

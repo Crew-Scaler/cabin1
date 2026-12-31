@@ -824,6 +824,111 @@ class Failures(StateCase):
                     self.ask()
 
 
+_ENCRYPTING = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from cabin1 import contract, github
+key, out = (Path(name) for name in sys.argv[2:4])
+try:
+    found = github.encrypt_key(key.read_bytes())
+except contract.CabinError as error:
+    out.write_text(f"exit {int(error.code)}")
+else:
+    out.write_bytes(found)
+"""
+
+
+class Encrypting(StateCase):
+    """A new app key gets its passphrase at the terminal (design 13)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plain = self.root / "plain.pem"
+        openssl("genrsa", "-out", str(self.plain), "2048")
+
+    def at_terminal(self, *typed: str) -> bytes:
+        """Encrypt in a process with a terminal and type at each question."""
+        out = self.root / "out"
+        files = (str(self.plain), str(out))
+        argv = [sys.executable, "-B", "-c", _ENCRYPTING, str(REPO / "lib"), *files]
+        child, master = pty.fork()
+        if child == 0:
+            os.execv(sys.executable, argv)  # nosec B606  # this test's script
+        said, sent, end = b"", 0, time.monotonic() + 30
+        try:
+            while time.monotonic() < end:
+                if not select.select([master], [], [], 0.2)[0]:
+                    continue
+                try:
+                    said += os.read(master, 1024)
+                except OSError:
+                    break
+                if sent < len(typed) and said.count(b"assword:") > sent:
+                    time.sleep(0.2)  # until echo is off
+                    os.write(master, typed[sent].encode() + b"\n")
+                    sent += 1
+        finally:
+            os.close(master)
+            os.waitpid(child, 0)
+        self.assertEqual(sent, len(typed), said)
+        for one in typed:
+            if one:
+                self.assertNotIn(one.encode(), said)
+        return out.read_bytes()
+
+    def assert_usable(self, key: bytes) -> None:
+        """Encrypted, and the typed passphrase opens it."""
+        self.assertIn(b"ENCRYPTED PRIVATE KEY", key.splitlines()[0])
+        self.assertTrue(github.usable_key(key))
+        path = self.root / "made.pem"
+        path.write_bytes(key)
+        args = ("-passin", f"pass:{PASSPHRASE}", "-pubout")
+        self.assertEqual(
+            openssl("rsa", "-in", str(path), *args),
+            openssl("rsa", "-in", str(self.plain), "-pubout"),
+        )
+
+    def test_the_passphrase_is_typed_twice(self) -> None:
+        """openssl asks while it reads the key from a pipe."""
+        self.assert_usable(self.at_terminal(PASSPHRASE, PASSPHRASE))
+
+    def test_two_that_differ_are_asked_again(self) -> None:
+        """The key is not lost by a typing mistake."""
+        key = self.at_terminal(PASSPHRASE, "another-one", PASSPHRASE, PASSPHRASE)
+        self.assert_usable(key)
+
+    def test_no_terminal(self) -> None:
+        """Without a terminal openssl is not even started."""
+        self.patch(presence, "terminal", lambda: False)
+        with mock.patch.object(subprocess, "run") as run:
+            with self.fails(contract.Exit.APPROVAL):
+                github.encrypt_key(self.plain.read_bytes())
+        run.assert_not_called()
+
+
+class Conversion(StateCase):
+    """The code of an app manifest is turned into the app, without a token."""
+
+    def test_the_app_is_returned(self) -> None:
+        """One request, with no token."""
+        reply = github.Reply(201, {}, json.dumps({"id": 1, "pem": "x"}).encode())
+        with mock.patch.object(github, "send", return_value=reply) as sent:
+            self.assertEqual(github.convert_manifest("abc.123")["id"], 1)
+        sent.assert_called_once_with(
+            "POST", "/app-manifests/abc.123/conversions", "", None
+        )
+
+    def test_a_code_that_is_none(self) -> None:
+        """It never becomes part of a path."""
+        with mock.patch.object(github, "send") as sent:
+            for code in ("", "..", "a/b", "a?b", "a b", "a" * 201):
+                with self.subTest(code=code):
+                    with self.fails(contract.Exit.REFUSED):
+                        github.convert_manifest(code)
+        sent.assert_not_called()
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     """A pretended API on this host."""
 
@@ -874,6 +979,11 @@ class Transport(unittest.TestCase):
         self.assertEqual(headers["user-agent"], "cabin1")
         self.assertIn("x-github-api-version", headers)
         self.assertEqual(github.send("GET", "/missing", "t", None).status, 404)
+
+    def test_no_token(self) -> None:
+        """Without one, no authorization is sent."""
+        github.send("GET", "/x", "", None)
+        self.assertNotIn("authorization", _Handler.seen[0][2])
 
     def test_no_redirect(self) -> None:
         """The token never goes anywhere that GitHub points to."""

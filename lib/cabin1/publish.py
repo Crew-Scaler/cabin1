@@ -7,17 +7,13 @@ three things: a commit, the branch ``cabin1/P/`` with the first 12 characters of
 the hash, and a pull request. Run again, it goes on at the first that is missing;
 it never moves a branch or edits a pull request.
 
-What the owner sets up once for each account that owns repositories:
+What the owner sets up once, each command typed at a terminal (design 13):
 
-1. A GitHub App of that account with write access to Contents and Pull requests
-   only (no Administration, no Workflows), installed on the repositories.
-2. ``~/.local/state/cabin1/github-apps/OWNER/app.json`` with OWNER in lower case
-   and the content ``{"format": 1, "app_id": 123456}``, the number of the app.
-3. ``key.pem`` beside it: a private key of the app, encrypted with a passphrase.
-   The key that GitHub lets one download is not encrypted; this writes the file,
-   asking for a new passphrase, and the download is then deleted::
-
-       /usr/bin/openssl pkcs8 -topk8 -v2 aes-256-cbc -in DOWNLOADED.pem -out key.pem
+1. ``cabin1 setup approval-key``.
+2. ``cabin1 setup github-app``: a GitHub App of the account that owns the
+   repositories, with write access to Contents and Pull requests only (no
+   Administration, no Workflows). It stores the app ID and the encrypted key
+   that ``github`` reads.
 
 No installation ID is configured. At each publish the owner shows presence
 (Touch ID) and types the passphrase in the terminal.
@@ -229,8 +225,9 @@ class _Work:
             return
         if not self.hub.requires_pull_request(name):
             self.ctx.warn(
-                f"cabin1 sees no ruleset that requires a pull request on the default "
-                f"branch {name}; `cabin1 setup branch-protection` can add one."
+                "cabin1 sees no ruleset that requires a pull request on the default "
+                f"branch {name}; `cabin1 setup branch-protection --repo NAME` can "
+                "add one."
             )
 
     def commit(self) -> str:
