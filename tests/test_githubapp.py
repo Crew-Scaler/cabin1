@@ -236,6 +236,7 @@ class HostCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
 
+# pylint: disable-next=too-many-instance-attributes  # the parts of one setup
 class Case(HostCase):
     """An owner at a terminal who sets an app up."""
 
@@ -365,6 +366,7 @@ class Manifest(Case):
         self.assertEqual(self.browser.opened, [])
 
 
+# pylint: disable-next=too-many-public-methods  # one for each way it is refused
 class Refused(Case):
     """T-91: what GitHub or anybody else sends is checked."""
 

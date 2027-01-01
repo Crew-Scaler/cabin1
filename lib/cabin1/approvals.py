@@ -188,6 +188,7 @@ def mark_used(approval: Approval) -> Approval:
 # --- The commands that take a candidate -------------------------------------
 
 
+# pylint: disable-next=too-many-arguments  # what differs between two commands
 def hash_command(
     name: str,
     handler: contract.Handler,
