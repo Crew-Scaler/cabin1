@@ -132,13 +132,13 @@ def finding_json(finding: contract.Finding) -> dict[str, Any]:
 
 
 def image_state(client: sbx.Sbx) -> dict[str, Any]:
-    """Tell whether the pinned image is cached."""
+    """Tell whether the pinned image is cached.
+
+    It is found by its digest alone: pulled by digest it has no tag, and sbx can
+    list the same image under another repository name as well.
+    """
     pin = contract.image_pin()
-    repository = pin.reference.rsplit(":", 1)[0]
-    cached = any(
-        row.get("repository") == repository and row.get("digest") == pin.digest
-        for row in client.templates()
-    )
+    cached = any(row.get("digest") == pin.digest for row in client.templates())
     return {"reference": pin.reference, "digest": pin.digest, "cached": cached}
 
 

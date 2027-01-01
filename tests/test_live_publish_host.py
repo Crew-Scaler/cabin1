@@ -832,8 +832,10 @@ class NoDocker(unittest.TestCase):
             )
             _ask(
                 lab,
-                "In a second terminal, find the image with `sbx template ls` and "
-                f"remove it with `sbx template rm`: {image.ref}\nThen press Enter.",
+                "In a second terminal, remove the pinned image with "
+                f"`sbx template rm {image.digest[7:19]}`. `sbx template ls --all "
+                "--digests` must then show no line with that image ID; remove any "
+                "that is left.\nThen press Enter.",
             )
             data = lab.cabin("setup", "--json", timeout=600).data
             self.assertIs(data["image"]["cached"], False, "the image is still cached")

@@ -1,0 +1,2 @@
+REPOSITORY                                TAG                IMAGE ID       FLAVOR   CREATED
+docker.io/library/sandbox-kit-assembled   6d02ba4942bc8987   624481887ca7   shell    1mo

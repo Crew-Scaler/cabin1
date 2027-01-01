@@ -32,7 +32,7 @@ from kit.guard import FAKE_MARKER
 SAMPLES = Path(__file__).resolve().parent / "samples"
 _SWITCHES = set(
     "--no-input --cloud --json --force -f --all -i --interactive -t --tty "
-    "-d --detach".split()
+    "-d --detach --digests".split()
 )
 _VALUES = set(
     "--name --template --pull --deny-network --allow-network --cpus --memory -m "
@@ -527,12 +527,15 @@ def _settings(state: dict[str, Any], words: list[str], _f: dict[str, str]) -> An
     return 0, state["settings"].get(words[2], "") + "\n", ""
 
 
-def _fixed(_s: dict[str, Any], words: list[str], _f: dict[str, str]) -> Answer:
+def _fixed(_s: dict[str, Any], words: list[str], flags: dict[str, str]) -> Answer:
+    # Only with both does sbx list the base images and their digests.
+    every = "--all" in flags and "--digests" in flags
+    listing = "template-ls.txt" if every else "template-ls-plain.txt"
     texts = {
         "version": lambda: _sample("version.txt"),
         "secret ls": lambda: _sample("secret-ls-empty.txt"),
         "mcp ls": lambda: _sample("mcp-ls-empty.txt"),
-        "template ls": lambda: _sample("template-ls.txt"),
+        "template ls": lambda: _sample(listing),
         "df": lambda: _sample("df.json"),
         "daemon status": lambda: _sample("daemon-status.txt"),
         "daemon logs": lambda: "",

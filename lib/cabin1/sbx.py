@@ -499,8 +499,9 @@ class Sbx:
         return self._read(["mcp", "ls"], _listing("No MCP servers registered"))
 
     def templates(self) -> list[dict[str, str]]:
-        """Return the cached templates."""
-        return self._read(["template", "ls"], _table)
+        """Return the cached templates, base images and digests included."""
+        # Without both, sbx shows neither a digest nor the pulled base image.
+        return self._read(["template", "ls", "--all", "--digests"], _table)
 
     def disk_usage(self) -> dict[str, Any]:
         """Return ``sbx df --format json``."""

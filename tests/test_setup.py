@@ -216,6 +216,19 @@ class PreparedHostTest(SetupCase):
         self.assertFalse(data["image"]["cached"])
         self.assertTrue(data["warnings"])
 
+    def test_image_is_found_by_its_digest(self) -> None:
+        """Whatever sbx calls it: pulled by digest, it has no tag."""
+        pin = contract.image_pin()
+        other = "sha256:" + "0" * 64
+        assembled = "docker.io/library/sandbox-kit-assembled"
+        cases = ((assembled, pin.digest, True), ("dhi.io/sbx-templates", other, False))
+        for repository, digest, cached in cases:
+            with self.subTest(repository=repository, cached=cached):
+                rows = (("REPOSITORY", "TAG", "DIGEST"), (repository, "-", digest))
+                listing = "".join(f"{a:44}{b:8}{c}\n" for a, b, c in rows)
+                self.fake.on("template", "ls", stdout=listing)
+                self.assertIs(self.setup_host()["image"]["cached"], cached)
+
     def test_one_setup_at_a_time(self) -> None:
         """A second setup waits and then gives 5."""
         config = {"format": 1, "limits": {"lock_wait_s": 0}}
