@@ -1,10 +1,21 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2026-12-31T14:54:12Z
+updated: 2027-01-01T13:25:00Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 19, 2027-01-01
+
+Approved by the owner at gate G3, which also accepted revision 18. The code already did this: these points came from the reviews and the build of the Publishing units.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| `submit` and `publish` refuse a base commit that the target branch does not hold | The pull request would carry commits that `approve` does not show | 12 |
+| `.codex/` and `.gemini/` are blocked paths | They hold settings of coding agents, as `.claude/` does | 12 |
+| `approve` and `submit` show the content of every file whose name does not say it is binary | A NUL byte must not hide a script | 12 |
+| `setup github-app` asks for Touch ID twice | Once before it opens the browser, once before it stores the App | 13 |
 
 ## Revision 18, 2026-12-31
 
