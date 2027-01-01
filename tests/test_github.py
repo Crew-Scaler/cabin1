@@ -584,8 +584,8 @@ class Signing(StateCase):
                     said += os.read(master, 1024)
                 except OSError:
                     break
-                if not sent and b"pass phrase" in said.lower():
-                    time.sleep(0.2)  # until echo is off
+                # At once: nothing typed from the first word on may be shown.
+                if not sent and b"passphrase" in said:
                     os.write(master, typed.encode() + b"\n")
                     sent = True
         finally:
@@ -634,20 +634,24 @@ class Signing(StateCase):
                 github.sign(self.key.read_bytes(), b"x")
         run.assert_not_called()
 
-    def test_no_passphrase_is_passed(self) -> None:
-        """Nothing of the caller and no passphrase reaches openssl."""
+    def test_openssl_gets_the_passphrase_by_a_descriptor(self) -> None:
+        """It has no terminal; nothing of the caller is in arguments or variables."""
         self.patch(presence, "terminal", lambda: True)
+        self.patch(presence, "read_hidden", lambda _prompt: PASSPHRASE)
         done = subprocess.CompletedProcess([], 0, stdout=b"signature")
         with mock.patch.dict(os.environ, {"OPENSSL_CONF": "x", "OTHER": "y"}):
             with mock.patch.object(subprocess, "run", return_value=done) as run:
                 self.assertEqual(github.sign(self.key.read_bytes(), b"x"), b"signature")
-        argv = run.call_args.args[0]
-        self.assertEqual(argv[:4], [OPENSSL, "dgst", "-sha256", "-sign"])
-        self.assertEqual(len(argv), 6)
-        self.assertTrue(all(word.startswith("/dev/fd/") for word in argv[4:]))
-        self.assertLessEqual(set(run.call_args.kwargs["env"]), {"PATH", "LANG"})
-        self.assertIsNone(run.call_args.kwargs.get("stdin"))
-        self.assertNotIn("input", run.call_args.kwargs)
+        argv, options = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(argv[:4], [OPENSSL, "dgst", "-sha256", "-passin"])
+        self.assertEqual((argv[4][:3], argv[5]), ("fd:", "-sign"))
+        self.assertEqual(len(argv), 8)
+        self.assertTrue(all(word.startswith("/dev/fd/") for word in argv[6:]))
+        self.assertNotIn(PASSPHRASE, " ".join(argv))
+        self.assertLessEqual(set(options["env"]), {"PATH", "LANG"})
+        self.assertEqual(options["stdin"], subprocess.DEVNULL)
+        self.assertTrue(options["start_new_session"])
+        self.assertNotIn("input", options)
 
 
 class Jwt(StateCase):
@@ -890,7 +894,6 @@ class Encrypting(StateCase):
                     break
                 asked = said.count(b"passphrase: ") + said.count(b"same again: ")
                 if sent < len(typed) and asked > sent:
-                    time.sleep(0.2)  # until echo is off
                     os.write(master, typed[sent].encode() + b"\n")
                     sent += 1
         finally:
@@ -935,18 +938,6 @@ class Encrypting(StateCase):
             with self.fails(contract.Exit.APPROVAL):
                 github.choose_passphrase()
         asked.assert_not_called()
-
-
-class Waiting(StateCase):
-    """The owner takes as long as needed to type a passphrase."""
-
-    def test_publish_sets_no_time_limit(self) -> None:
-        """openssl waits for the passphrase."""
-        self.patch(presence, "terminal", lambda: True)
-        done = subprocess.CompletedProcess([], 0, b"signature", b"")
-        with mock.patch.object(subprocess, "run", return_value=done) as run:
-            github.sign(fake_key(), b"header.payload")
-        self.assertIsNone(run.call_args.kwargs.get("timeout"))
 
 
 class Conversion(StateCase):

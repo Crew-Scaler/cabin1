@@ -101,7 +101,7 @@ and saves a *candidate*. You review it and publish it:
 
 ```sh
 cabin1 approve --project P --hash HASH    # shows the diff; type yes, then Touch ID
-cabin1 publish --project P --hash HASH    # Touch ID, then the key's passphrase
+cabin1 publish --project P --hash HASH    # the key's passphrase, then Touch ID
 ```
 
 `publish` creates a new branch `cabin1/PROJECT/...` and a pull request into the

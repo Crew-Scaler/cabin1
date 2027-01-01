@@ -6,6 +6,15 @@ updated: 2026-12-31T14:54:12Z
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
 
+## Revision 18, 2026-12-31
+
+From the owner's bug report: a passphrase typed before `openssl` had turned echo off was shown.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| cabin1 reads the passphrase itself with echo off and gives it to `openssl` by a descriptor; `publish` asks for it before Touch ID | `openssl` gets no terminal, so nothing can be typed ahead of its prompt | 13 |
+| `doctor` lists images with `--all --digests` and finds the pinned one by its digest | Without both, `sbx` shows no digest and no pulled base image | 7 |
+
 ## Revision 17, 2026-12-31
 
 Approved by the owner at gate GD-5, with a minimum length of 12 characters.

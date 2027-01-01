@@ -30,11 +30,10 @@ import os
 import re
 import subprocess  # nosec B404  # openssl of macOS with fixed arguments
 import sys
-import termios
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,7 +66,8 @@ _PASSPHRASE_TRIES = 3
 # The length of a new one: at least 12 characters (decided by the owner, GD-5),
 # and no more bytes than openssl's own prompt reads again for certain.
 _PASSPHRASE_SHORTEST, _PASSPHRASE_LONGEST = 12, 256
-_ENCRYPT_S = 60
+# openssl only computes; it never waits for the owner.
+_OPENSSL_S = 60
 # What the token is asked for, and all that it may come back with.
 _WANTED = {"contents": "write", "pull_requests": "write"}
 _ALLOWED = {
@@ -376,70 +376,47 @@ def _pipe(data: bytes) -> contextlib.AbstractContextManager[int]:
     return presence.pipe(data, lambda: _no_signature("its input was not handed on"))
 
 
-@contextlib.contextmanager
-def _terminal_kept() -> Iterator[None]:
-    """Restore the terminal, also if openssl was killed while it hid the input."""
-    try:
-        before: Any = termios.tcgetattr(0)
-    except (termios.error, OSError):
-        before = None
-    try:
-        yield
-    finally:
-        if before is not None:
-            with contextlib.suppress(termios.error, OSError):
-                termios.tcsetattr(0, termios.TCSADRAIN, before)
+def ask_passphrase() -> bytes:
+    """Read the passphrase of an app key at the terminal, without showing it.
 
-
-def _given(passphrase: bytes | None) -> contextlib.AbstractContextManager[Any]:
-    """Give the pipe of a passphrase of ``--passphrase-fd``, or nothing."""
-    if passphrase is None:
-        return contextlib.nullcontext()
-    return _pipe(passphrase + b"\n")
+    openssl is not left to ask: it turns echo off only some time after it is
+    started, and what is typed before that is shown.
+    """
+    if not presence.terminal():
+        raise _no_signature("the passphrase has to be typed at a terminal")
+    typed = presence.read_hidden("cabin1: passphrase of the GitHub App key: ")
+    if typed is None:
+        raise _no_signature("no passphrase was typed")
+    return typed.encode("utf-8", "surrogateescape")
 
 
 def sign(key: bytes, message: bytes, passphrase: bytes | None = None) -> bytes:
     """Make an RS256 signature.
 
-    Without a passphrase openssl asks for that of the key at the terminal. A
-    passphrase of ``--passphrase-fd`` goes to it through a pipe, and it then
-    cannot ask.
+    openssl gets key, message and passphrase through pipes and has no terminal,
+    so it cannot ask. Without a passphrase of ``--passphrase-fd``, that of an
+    encrypted key is asked for here.
     """
-    asks = passphrase is None and encrypted(key)  # setup: the key is not stored yet
-    if passphrase is None and not presence.terminal():
-        raise _no_signature("the passphrase has to be typed at a terminal")
-    if asks:
-        print(
-            "cabin1: type the passphrase of the GitHub App key",
-            file=sys.stderr,
-            flush=True,
-        )
-    with _pipe(key) as key_fd, _pipe(message) as data_fd, _terminal_kept():
-        with _given(passphrase) as word_fd:
-            options: dict[str, Any] = {"pass_fds": (key_fd, data_fd)}
-            source: list[str] = []
-            if word_fd is not None:
-                source = ["-passin", f"fd:{word_fd}"]
-                options = {
-                    "pass_fds": (key_fd, data_fd, word_fd),
-                    "stdin": subprocess.DEVNULL,
-                    "start_new_session": True,  # no terminal to ask at
-                    "timeout": _ENCRYPT_S,
-                }
-            # Otherwise standard input stays the terminal and there is no time
-            # limit: the owner may first have to look the passphrase up.
-            try:
-                done = subprocess.run(  # nosec B603  # fixed program and arguments
-                    [OPENSSL, "dgst", "-sha256", *source, "-sign"]
-                    + [f"/dev/fd/{key_fd}", f"/dev/fd/{data_fd}"],
-                    stdout=subprocess.PIPE,
-                    env={"PATH": "/usr/bin:/bin", "LANG": "C"},
-                    check=False,
-                    **options,
-                )
-            except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
-                why = f"openssl did not run to its end ({type(error).__name__})"
-                raise _no_signature(why) from error
+    if passphrase is None and encrypted(key):  # in setup it is not stored yet
+        passphrase = ask_passphrase()
+    word = (passphrase or b"") + b"\n"
+    with _pipe(key) as key_fd, _pipe(message) as data_fd, _pipe(word) as word_fd:
+        try:
+            done = subprocess.run(  # nosec B603  # fixed program and arguments
+                [OPENSSL, "dgst", "-sha256", "-passin", f"fd:{word_fd}", "-sign"]
+                + [f"/dev/fd/{key_fd}", f"/dev/fd/{data_fd}"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+                pass_fds=(key_fd, data_fd, word_fd),
+                start_new_session=True,  # no terminal to ask at
+                timeout=_OPENSSL_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+            why = f"openssl did not run to its end ({type(error).__name__})"
+            raise _no_signature(why) from error
     if done.returncode != 0 or not done.stdout:
         raise _no_signature("openssl refused; was the passphrase right?")
     return done.stdout
@@ -540,7 +517,7 @@ def encrypt_key(key: bytes, passphrase: bytes) -> bytes:
                 stderr=subprocess.DEVNULL,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C"},
                 pass_fds=(key_fd, word_fd),
-                timeout=_ENCRYPT_S,
+                timeout=_OPENSSL_S,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as error:

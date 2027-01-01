@@ -343,7 +343,7 @@ class _Work:
 
 
 def _send(
-    ctx: contract.Context, project: str, digest: str, passphrase: bytes | None
+    ctx: contract.Context, project: str, digest: str, passphrase: bytes
 ) -> dict[str, Any]:
     """Check everything on the host, then publish with a token of the app."""
     approval = _approval(project, digest, ctx.warnings)
@@ -351,7 +351,7 @@ def _send(
     owner, name = github.repository(approved.url)
     app = github.load_app(owner, ctx.warnings)
     app = dataclasses.replace(app, passphrase=passphrase)
-    # From here on the passphrase is asked for and GitHub is reached.
+    # From here on the key is used and GitHub is reached.
     jwt = github.app_jwt(app)
     where = github.installation(app, jwt, owner, name)
     token = github.access_token(where, jwt, owner, name, ctx.warnings)
@@ -381,8 +381,13 @@ def _publish(ctx: contract.Context) -> dict[str, Any]:
     project: str = ctx.args["project"]
     digest: str = ctx.args["hash"]
     descriptor = ctx.args["passphrase_fd"]
-    # Read before anything is opened that could take the number of the descriptor.
-    given = None if descriptor is None else github.read_passphrase(descriptor)
+    if descriptor is None:
+        # First of all: the owner has nothing to type ahead of this prompt, and
+        # what is typed at it is not shown.
+        passphrase = github.ask_passphrase()
+    else:
+        # Read before anything is opened that could take its number.
+        passphrase = github.read_passphrase(descriptor)
     presence.require(f"publish candidate {digest[:12]} of project {project} to GitHub")
     repeat = _again("publish", project, digest)
     lock = contract.paths().locks / f"publish-{digest}.lock"
@@ -395,7 +400,7 @@ def _publish(ctx: contract.Context) -> dict[str, Any]:
                 retryable=True,
             )
         try:
-            done = _send(ctx, project, digest, given)
+            done = _send(ctx, project, digest, passphrase)
         except contract.CabinError as error:
             if error.retryable:
                 error.next = repeat

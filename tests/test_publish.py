@@ -135,6 +135,9 @@ class PublishCase(CandidateCase):
         self.patch(contract, "CLOCK", self.clock)
         self.patch(github, "send", self.hub.send)
         self.passphrases: list[bytes | None] = []
+        # For each time it was typed, how often presence had been asked.
+        self.typed_after: list[int] = []
+        self.patch(github, "ask_passphrase", self.type_passphrase)
         self.patch(github, "sign", self.sign)
         self.patch(presence, "require", self.asked.append)
         self.patch(approvals, "load", self.approvals.load)
@@ -146,10 +149,15 @@ class PublishCase(CandidateCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def type_passphrase(self) -> bytes:
+        """Stand for the owner typing at the prompt of cabin1."""
+        self.typed_after.append(len(self.asked))
+        return b"typed-at-the-prompt"
+
     def sign(
         self, key: bytes, message: bytes, passphrase: bytes | None = None
     ) -> bytes:
-        """Stand for the owner typing the passphrase."""
+        """Stand for openssl."""
         del key
         self.passphrases.append(passphrase)
         self.signed.append(message)
@@ -651,14 +659,16 @@ class PassphraseOfADescriptor(PublishCase):
         ran = self.publish(extra=self.given(b"from-a-manager\r\nmore\n"))
         self.assertEqual(ran.code, 0, ran.data)
         self.assertEqual(self.passphrases, [b"from-a-manager"])
+        self.assertEqual(self.typed_after, [])
         self.assertEqual(len(self.asked), 1)
         self.published_once()
 
-    def test_without_the_option_openssl_asks(self) -> None:
-        """No passphrase is passed on."""
+    def test_without_the_option_it_is_typed_first(self) -> None:
+        """Before Touch ID and anything slow, so that nothing typed is shown."""
         self.approve()
         self.good()
-        self.assertEqual(self.passphrases, [None])
+        self.assertEqual(self.typed_after, [0])
+        self.assertEqual(self.passphrases, [b"typed-at-the-prompt"])
 
     def test_what_cannot_be_used(self) -> None:
         """Exit code 2, and nothing is published."""

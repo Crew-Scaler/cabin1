@@ -222,7 +222,7 @@ def _publish_argv(project: str, digest: str) -> tuple[str, ...]:
 
 def _publish(lab: Lab, project: str, digest: str, expect: int = 0) -> dict[str, Any]:
     """Run ``publish`` to its end."""
-    say("Next: publish. Use Touch ID and, if asked, type the App key's passphrase.")
+    say("Next: publish. cabin1 asks for the App key's passphrase, then for Touch ID.")
     argv = _publish_argv(project, digest)
     data = lab.check(_at_terminal(lab, *argv), expect).data
     for warning in data.get("warnings", []):
@@ -233,8 +233,8 @@ def _publish(lab: Lab, project: str, digest: str, expect: int = 0) -> dict[str, 
 def _publish_killed(lab: Lab, project: str, digest: str, step: str) -> None:
     """Run ``publish`` and end it with ``kill -9`` after a GitHub step."""
     say(
-        f"Next: publish, which the test kills at its step {step}. Use Touch ID and "
-        "the passphrase as usual."
+        f"Next: publish, which the test kills at its step {step}. Give the "
+        "passphrase and use Touch ID as usual."
     )
     argv = _publish_argv(project, digest)
     done = _at_terminal(lab, *argv, stop_at=step)
@@ -719,7 +719,7 @@ class Workflows(unittest.TestCase):
                 record = json.loads(noted)
                 key = (lab.env.state / folder / "key.pem").read_bytes()
                 app = github.App(record["app_id"], key)
-                say("Next: type the passphrase of the App key.")
+                say("Next: cabin1 asks for the passphrase of the App key.")
                 signal.alarm(0)
                 jwt = github.app_jwt(app)
                 lab.restart_clock()
