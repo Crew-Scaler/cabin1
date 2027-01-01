@@ -1,0 +1,132 @@
+# Continuous integration for cabin1.
+#
+#   checks  the six code checks of CONTRIBUTING.md
+#   tests   every automated test (kind A), one job for each unit of tests/run.py
+#   ci      one result for a branch rule to require
+#
+# The tests replace sbx and GitHub, so nothing here starts a sandbox, uses the
+# network of a project or needs a secret. Live tests (kinds L, O and H) need real
+# sandboxes and the owner, and never run here.
+#
+# Each action is pinned to a commit. Change the commit and the version in its
+# comment together.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: code checks
+    runs-on: macos-26
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cabin1
+    steps:
+      # isort takes cabin1 for the project's own package only in a folder of that
+      # name, so the checkout goes into one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: cabin1
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the code checks
+        run: python3 -m pip install -r tests/requirements-dev.txt
+      - name: Black
+        run: black --check bin/cabin1 lib tests
+      - name: isort
+        run: isort --check-only --profile black bin/cabin1 lib tests
+      - name: Flake8
+        run: flake8 --max-line-length 88 --extend-ignore E203 bin/cabin1 lib tests
+      - name: mypy
+        run: mypy --no-incremental --cache-dir=/dev/null lib/cabin1 tests
+        env:
+          MYPYPATH: lib:tests
+      - name: Bandit
+        run: bandit -q -r bin lib tests
+      - name: Pylint
+        run: pylint lib/cabin1 tests/*.py tests/kit
+        env:
+          PYTHONPATH: lib:tests
+
+  units:
+    name: list the test units
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      units: ${{ steps.list.outputs.units }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The file is read, not run: a unit that is added to tests/run.py gets its
+      # job without a change here.
+      - name: Read UNITS from tests/run.py
+        id: list
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import ast
+          import json
+
+          tree = ast.parse(open("tests/run.py", encoding="utf-8").read())
+          units = next(
+              ast.literal_eval(node.value)
+              for node in tree.body
+              if isinstance(node, ast.Assign)
+              and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == "UNITS"
+          )
+          print("units=" + json.dumps(list(units)))
+          PY
+
+  tests:
+    name: tests (${{ matrix.unit }})
+    needs: units
+    runs-on: macos-26
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.units.outputs.units) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Run the tests of the unit
+        run: python3 tests/run.py --only "$UNIT"
+        env:
+          UNIT: ${{ matrix.unit }}
+
+  ci:
+    name: ci
+    if: always()
+    needs: [checks, units, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job passed
+        run: |
+          echo "checks: $CHECKS, units: $UNITS, tests: $TESTS"
+          test "$CHECKS" = success
+          test "$UNITS" = success
+          test "$TESTS" = success
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          UNITS: ${{ needs.units.result }}
+          TESTS: ${{ needs.tests.result }}

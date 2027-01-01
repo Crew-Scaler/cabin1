@@ -54,8 +54,9 @@ The units and their test files are listed in `UNITS` at the top of
 [tests/run.py](tests/run.py).
 
 Before a pull request, run the tests of every unit that you changed, and the code
-checks below. You do not have to run the whole suite: the maintainer runs it before a
-change is merged. You are not asked to run live tests either. They create real
+checks below. You do not have to run the whole suite:
+[continuous integration](#continuous-integration) runs it for every pull request.
+You are not asked to run live tests either. They create real
 sandboxes. Those of kind H also change settings of the whole host: each says what it
 changes and how that is undone, and waits until you type `yes`.
 
@@ -65,23 +66,40 @@ changes and how that is undone, and waits until you type `yes`.
 V=.cabin1-local/venv/bin
 $V/black --check bin/cabin1 lib tests
 $V/isort --check-only --profile black bin/cabin1 lib tests
-$V/flake8 --max-line-length 88 bin/cabin1 lib tests
+$V/flake8 --max-line-length 88 --extend-ignore E203 bin/cabin1 lib tests
 MYPYPATH=lib:tests $V/mypy --no-incremental --cache-dir=/dev/null lib/cabin1 tests
 $V/bandit -q -r bin lib tests
 PYTHONPATH=lib:tests $V/pylint lib/cabin1 tests/*.py tests/kit
 ```
 
-On `main` they give this, and a change should keep it so:
+On `main` every one of them passes: Black and isort have nothing to change, Flake8,
+mypy and Bandit report nothing, and Pylint gives 10.00. A change has to keep it so.
 
-| Check | Result on `main` |
+- Flake8 runs without E203, which conflicts with how Black formats slices.
+- Run the checks in a checkout folder named `cabin1`, which `git clone` gives you.
+  isort takes `cabin1` for the project's own package only in a folder of that name,
+  and reports wrongly sorted imports in any other.
+- A comment that turns a check off names the check and gives the reason.
+
+## Continuous integration
+
+Every pull request, and every push to `main`, runs
+[.github/workflows/ci.yml](.github/workflows/ci.yml) on GitHub Actions:
+
+| Job | What it runs |
 | --- | --- |
-| Black, isort | Nothing to change |
-| Flake8 | Only E203, which conflicts with Black and is accepted |
-| mypy | No issues |
-| Bandit | One finding of low severity, an `assert` in a test |
-| Pylint | 10.00 |
+| `code checks` | The six checks above |
+| `tests (UNIT)` | `python3 tests/run.py --only UNIT`, one job for each unit in `UNITS` |
+| `ci` | Nothing of its own: it passes only if every other job passed |
 
-A comment that turns a check off names the check and gives the reason.
+The checks and the tests run on macOS on Apple silicon with Python 3.12. GitHub runs
+only a few macOS jobs at once, so the unit jobs wait for each other. Wait for `ci` to
+pass before you ask for a review. If a job fails, its log shows the command, and the
+same command runs on your machine.
+
+The workflow can only read the repository and uses no secret. Live tests never run
+there: they need real sandboxes and the owner. A new unit in `UNITS` gets its job
+without a change to the workflow.
 
 ## Commits and pull requests
 
@@ -105,6 +123,7 @@ A comment that turns a check off names the check and gives the reason.
 | `share/` | Data files: limits, the pinned image and `sbx` release, registries and blocked paths |
 | `tests/` | The test runner `run.py`, the test files and the test kit in `tests/kit/` |
 | `docs/` | The design, its history and the agent guide |
+| `.github/workflows/` | Continuous integration |
 
 ## License
 

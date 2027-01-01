@@ -2,6 +2,7 @@
 
 **Isolated, offline sandboxes for coding agents, and publishing only with your approval.**
 
+[![CI](https://github.com/Crew-Scaler/cabin1/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Crew-Scaler/cabin1/actions/workflows/ci.yml)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-orange)](#status)
 [![Platform: macOS 14 or later on Apple silicon](https://img.shields.io/badge/platform-macOS%2014%2B%20on%20Apple%20silicon-lightgrey?logo=apple)](#requirements)
 [![Python 3.12 or later](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](#requirements)
@@ -441,7 +442,9 @@ host settings, ask for confirmation first, and undo their changes afterwards.
 
 The code is checked with flake8, Black, isort, mypy, Bandit and Pylint. Their pinned
 versions are in [tests/requirements-dev.txt](tests/requirements-dev.txt); cabin1
-itself needs none of them.
+itself needs none of them. Every pull request and every push to `main` runs these
+checks and the unit tests on GitHub Actions
+([.github/workflows/ci.yml](.github/workflows/ci.yml)). Live tests do not run there.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rules for changes, the kinds of tests, the
 commands of the code checks and the layout of the repository.

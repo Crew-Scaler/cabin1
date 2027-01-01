@@ -226,7 +226,7 @@ class FakeSbx:
 
     def responds(self, name: str) -> bool:
         """Answer the probe that comes before a command."""
-        assert name == SANDBOX
+        assert name == SANDBOX  # nosec B101  # the fake knows one sandbox
         return True
 
     def probe(self, name: str, argv: list[str]) -> sbx.Completed:
