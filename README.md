@@ -1,6 +1,6 @@
 # cabin1
 
-**Isolated, offline sandboxes for coding agents, and publishing only with your approval.**
+**Isolated, offline sandboxes for agents, and publishing only with your approval.**
 
 [![CI](https://github.com/Crew-Scaler/cabin1/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Crew-Scaler/cabin1/actions/workflows/ci.yml)
 [![Status: early development](https://img.shields.io/badge/status-early%20development-orange)](#status)
@@ -9,7 +9,7 @@
 [![sbx 0.57.0 or later](https://img.shields.io/badge/sbx-0.57.0%2B-1D63ED?logo=docker&logoColor=white)](#requirements)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-cabin1 gives coding agents isolated places to run commands and keep project files.
+cabin1 gives  agents isolated places to run commands and keep project files.
 It is a small command-line tool over the local
 [Docker Sandboxes](https://docs.docker.com/sandboxes/) CLI (`sbx`). Each sandbox is a
 lightweight VM with its own kernel. No host folder is mounted into it, and it has no
@@ -41,7 +41,7 @@ network access.
 
 ```mermaid
 flowchart LR
-  agent["Coding agent"]
+  agent["Agent"]
   owner["You, the owner"]
   subgraph host["Host"]
     cli["cabin1<br/>fixed commands, JSON results"]
