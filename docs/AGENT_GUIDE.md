@@ -1,8 +1,8 @@
 # cabin1 guide for agents
 
 cabin1 gives you a sandbox to run commands and keep project files in. It has no
-network access and no folder of the host is mounted into it. The
-[design](DESIGN.md) is the full reference.
+network access and no folder of the host is mounted into it. This guide is enough for
+routine work; the full design is `docs/DESIGN.md` in the cabin1 repository.
 
 ## Rules
 
@@ -17,15 +17,25 @@ network access and no folder of the host is mounted into it. The
 ## Routine
 
 ```sh
-cabin1 doctor --json                              # stop if "ok" is false
+cabin1 doctor --json                              # "ok" false: see below
 cabin1 create --project P --json
 cabin1 seed --project P --repo NAME --json        # optional: --ref REF
 cabin1 install --project P --json                 # only if dependencies are needed
 cabin1 exec --project P --json -- python3 --version
 cabin1 backup --project P --json                  # before risky changes
 cabin1 submit --project P --repo NAME --json      # optional: --message, --title
-cabin1 stop --project P --json
+cabin1 stop --project P --json                    # when you are done
+cabin1 rm --project P --json                      # only when the project is finished
 ```
+
+If `doctor` says `ok` is false and something is missing, run `cabin1 setup --json`. If
+`sbx` is not signed in, or `doctor` still fails, stop and give the owner the `message`.
+
+`rm` backs the project up before it removes the sandbox. `cabin1 status --json` shows
+sandboxes and jobs and changes nothing.
+
+`create`, `install` and `submit` can take many minutes. If your tool limits how long a
+command may run, raise the limit.
 
 `NAME` is a repository that the owner approved with `cabin1 repo add`. If you get
 exit code 4 for it, ask the owner to add it.
@@ -41,7 +51,8 @@ exit code 4 for it, ask the owner to add it.
 | A file out | `cabin1 cp --project P --out PATH --to DST` |
 
 `cp` reads and writes only the project's staging folder on the host,
-`~/.local/state/cabin1/projects/P/staging`. Both paths are relative.
+`~/.local/state/cabin1/projects/P/staging`. Both paths are relative: to that folder on
+the host, and to the folder where `exec` runs in the sandbox.
 
 To add or change a dependency, edit the manifest in the sandbox first, then run
 `cabin1 install --project P --update-lockfile --json`.
@@ -78,8 +89,9 @@ default branch if you seeded a tag or commit. That branch has to hold the seeded
 commit; otherwise `submit` refuses, because the pull request would carry commits
 that the owner is not shown.
 
-**Not published:** CI settings, editor and agent settings, Git hooks and
-submodules. `share/blocked-paths.json` lists them.
+**Not published:** CI settings, editor and agent settings, Git hooks, `.envrc` and
+submodules. `submit` refuses a change to one and names the path; undo that change and
+run `submit` again.
 
 ## Commands of the owner
 

@@ -11,8 +11,8 @@ Early development. You can create a sandbox, seed it from an approved repository
 install dependencies from a lockfile, run commands and background jobs, copy files
 in and out, back up, remove and restore, and stop it.
 
-Publishing with the owner's approval is new. It is tested against a stand-in for
-GitHub and has **not yet run against GitHub itself**.
+Publishing with the owner's approval is new. It has opened pull requests on a private
+test repository on GitHub; `setup branch-protection` has only run against a stand-in.
 
 Backups are on the same disk as the sandboxes, so they do not protect against
 losing that disk.
@@ -40,7 +40,8 @@ python3 bin/cabin1 doctor
 
 - installs `sbx` under `~/.local` if none is found;
 - sets the global `sbx` network policy to deny-all if no policy exists yet (an
-  existing policy is left alone and reported);
+  existing policy is left alone and reported; if it allows traffic, cabin1 refuses
+  to work until you have changed it);
 - turns SSH agent forwarding off. You then have to run `sbx daemon restart`
   yourself, which affects every running sandbox;
 - installs a copy of cabin1 under `~/.local/share/cabin1` and links it as
@@ -239,7 +240,7 @@ user has passwordless `sudo` inside its VM. See the
 ## Development
 
 ```sh
-python3 tests/run.py               # unit tests with a fake sbx, about 100 minutes
+python3 tests/run.py               # unit tests with a fake sbx, 1.5 to 2.5 hours
 python3 tests/run.py --only C7     # one unit
 python3 tests/run.py --live T-13   # one test against real sandboxes
 ```
@@ -248,6 +249,15 @@ Live tests create real sandboxes. Those marked as owner or host tests also chang
 host settings, ask for confirmation first, and undo their changes afterwards.
 
 The code is checked with flake8, Black, isort, mypy, Bandit and Pylint.
+
+## Troubleshooting
+
+**Sign-in or network timeouts while other tools connect normally.** Check whether
+macOS has automatic proxy discovery turned on. Some clients follow that setting and
+wait for a proxy configuration file that the network does not provide. A direct
+connection to the sign-in host confirms it, and `sbx diagnose` and
+`sbx settings get proxy` help to find the cause. Changing the proxy settings is your
+decision; check your organization's policy first.
 
 ## License
 
