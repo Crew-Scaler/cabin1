@@ -1,6 +1,6 @@
 # cabin1 design: agent sandboxes on local Docker Sandboxes
 
-Status: design draft, revision 19, 2027-01-01 (publishing as built). Changes per revision are in [design-history.md](design-history.md). Phases 1 to 3 (Core, Data and Publishing, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
+Status: design, revision 20, 2027-01-01 (owner setup and repository layout as built). Changes per revision are in [design-history.md](design-history.md). Phases 1 to 3 (Core, Data and Publishing, section 18) are built and approved; the later phases are not built yet, so parts of this document describe planned behaviour.
 Scope: an interim stack on a macOS 14 or later host with Apple silicon, used until a dedicated host with stronger isolation is set up. Other platforms are added after testing.
 Runtime: local Docker Sandboxes (`sbx`) only. This revision replaces the earlier design based on hardened `runc` containers.
 cabin1 is open source. This document is written for any supported host. It contains no secrets, credentials, host inventory or internal details of other projects.
@@ -49,6 +49,7 @@ Non-goals for the interim:
 | `sbx` installed, at least the pinned minimum version (0.57.0) | `sbx version`; a version newer than the tested version (0.57.0) is reported as a warning, because sbx is pre-1.0 |
 | `sbx` signed in to Docker | `sbx ls --json --no-input` succeeds |
 | `git`, `python3` 3.12 or later | version commands |
+| Touch ID, for the owner-only commands (section 13) | `doctor` warns while there is no approval key; `setup approval-key` creates it and needs Touch ID |
 | Hardened defaults in place | section 6 checklist |
 | Disk space | `sbx df --format json` and host free space above the configured threshold |
 
@@ -164,7 +165,7 @@ Components:
 | --- | --- | --- |
 | Repaired | The problem is inside a cabin1 sandbox and has one safe fix: a leftover install sandbox, a missing deny rule (after the sandbox has been stopped), kit allow rules, a sandbox still running after a timeout | The next command that uses the sandbox fixes it and reports it. `doctor` and `status` only report it. |
 | Blocked | **Every other check in the table below.** Any check that is not listed as repaired or warning blocks by default, including checks added later. | Commands that use a sandbox exit with code 8 until `setup` or the owner fixes it, even if the sandbox is already running. A problem in one project blocks only that project. |
-| Warning | Nothing is unsafe: a newer sbx version, an old backup, disk space getting low, sandboxes outside cabin1; for publishing, no approval key, no GitHub App for an approved repository, or an app key file that is not encrypted or that others can read | Reported only |
+| Warning | Nothing is unsafe: a newer sbx version, an old backup, disk space getting low, sandboxes outside cabin1; no approval key, which every owner-only command needs; for publishing, no GitHub App for an approved repository, or an app key file that is not encrypted or that others can read | Reported only |
 
 **Work that is already running** may finish, unless its own sandbox is exposed. A sandbox is exposed if:
 
@@ -285,6 +286,17 @@ Agent commands:
 
 Owner-only commands (section 13): `cabin1 approve`, `cabin1 publish`, `cabin1 restore`, `cabin1 repo add`, `cabin1 repo remove`, `cabin1 backup prune`, `cabin1 rm --without-backup`, `cabin1 setup --update-sbx`, `cabin1 setup approval-key`, `cabin1 setup github-app`, `cabin1 setup branch-protection`.
 
+| Owner-only command | Purpose |
+| --- | --- |
+| `cabin1 repo add --repo N --url URL [--branch B]` | Approves a repository for `seed` and `submit`. The URL is an https or ssh URL or a local path and holds no password or token. `--branch` names the branch that `seed` starts from when it is not the default branch of the repository. |
+| `cabin1 repo remove --repo N` | Takes the approval back. The mirror cache is kept, so that a seed manifest can still be rebuilt. |
+| `cabin1 approve --project P --hash H` and `cabin1 publish --project P --hash H [--passphrase-fd N]` | Section 13 |
+| `cabin1 restore --project P [--backup ID]` | Restores the newest backup, or the named one (section 10) |
+| `cabin1 backup prune --project P [--keep N]` | Removes old backups and keeps the newest N agent-made and N automatic ones (default 5, section 10). The newest backup always stays. |
+| `cabin1 rm --project P --without-backup` | Removes a sandbox without a new backup, after showing the age of the newest one (section 10) |
+| `cabin1 setup --update-sbx` | Section 3 |
+| `cabin1 setup approval-key`, `cabin1 setup github-app [--org NAME] [--passphrase-fd N]` and `cabin1 setup branch-protection --repo N` | Section 13 |
+
 Behavior shared by all commands:
 
 - **Clean environment.** `cabin1` runs `sbx` and `git` with a minimal environment, so host tokens in the caller's environment are not passed on. It never passes host environment variables into a sandbox. The few variables that sbx itself needs are set by cabin1 from its own limits, for example `DOCKER_SANDBOXES_ROOT_SIZE` for the disk size at `create`.
@@ -340,7 +352,7 @@ Files are first copied to a staging folder inside the VM, read back and compared
 
 The seed manifest is also stored in every backup. If it is lost, cabin1 rebuilds it from the base commit in the mirror cache.
 
-**Exclusions.** Backups and submit skip generated directories such as `.venv`, `venv`, `node_modules`, `__pycache__`, `.cache` and `.npm`. The list is configurable.
+**Exclusions.** Backups and submit skip generated directories such as `.venv`, `venv`, `node_modules`, `__pycache__`, `.cache` and `.npm`. The owner can replace the list with `"excluded": [names]` in `config.json`.
 
 **Copying.** `sbx cp` keeps the host user's numeric user ID on copied files (seen in a trial), so files copied in may not belong to the sandbox user. `cabin1` instead streams a tar archive through `sbx exec -i` and sets ownership to the sandbox user. Copies in either direction go to a temporary name first and are renamed when complete, so an interrupted copy never leaves half a file. Copies out apply the same path and link checks as publishing (section 12).
 
@@ -481,7 +493,7 @@ Sections 6, 8 and 11 rely on eight sbx behaviors. They are checked at the start 
 
 ## 13. Approval and publishing identity
 
-- `cabin1 approve --project P --hash H` is run by the owner in their own terminal. It shows the full candidate and signs an approval with a key that requires user presence, such as a FIDO2 security key with touch required (R-07). The signature covers the candidate hash, which includes the commit message and the pull request title and text, plus a single-use nonce and two times: publishing must start before the first (default 1 hour) and finish before the second (default 24 hours). `approve` shows both times, the full diff, the message, the title and text, and any flagged Unicode characters.
+- `cabin1 approve --project P --hash H` is run by the owner in their own terminal. It shows the full candidate and signs an approval with the approval key, a Secure Enclave key that asks for Touch ID (R-07). The signature covers the candidate hash, which includes the commit message and the pull request title and text, plus a single-use nonce and two times: publishing must start before the first (default 1 hour) and finish before the second (default 24 hours). `approve` shows both times, the full diff, the message, the title and text, and any flagged Unicode characters.
 - `cabin1 publish` takes no approval flag. It verifies the signature, recomputes the candidate hash, including the tree, commit message and pull request text, and checks both times and the nonce, then commits, pushes `cabin1/PROJECT/HASH` (never force) and opens a pull request. `HASH` is the first 12 characters of the candidate hash. Without a valid approval it exits with code 9.
 - **Publishing can be resumed.** It has three steps on GitHub: commit, branch, pull request. cabin1 records each one when it is done. If publishing is interrupted, the owner runs `publish` again:
   - The signature and the candidate hash are checked again in full. The signed finish time is a hard limit that no record on the host can extend. After it, the owner approves again.
@@ -492,8 +504,8 @@ Sections 6, 8 and 11 rely on eight sbx behaviors. They are checked at the start 
   - Repeating a finished publish returns the existing pull request and changes nothing.
 - **Separate publishing identity (R-02).** Pushes and pull requests use a GitHub App that the owner creates with `cabin1 setup github-app` and owns. cabin1 ships no App and no App credential. The App has Contents and Pull requests write and Metadata read, no other permission, no events and no active webhook, and it is private, so it can be installed only on the account that owns it. Without the Workflows permission, GitHub itself refuses workflow changes. Because the pull request author is the app, the owner can approve it. The owner chooses the repositories when installing it. There is one App per account or organization. For each publish, cabin1 looks up the installation of the repository and asks for a token for that repository and those permissions only; it refuses a token with any other permission. The private key is stored only encrypted with a passphrase, and is kept where agents cannot use it, as far as a shared host user allows (D-2).
 - **Commit signing.** Commits are created through the GitHub API as the app, with no custom author or committer, so GitHub marks them as verified (D-10).
-- **App key.** The app private key is stored so that each use needs the owner's presence, and each publish creates a short-lived installation token that expires after the publish (D-2).
-- Owner-only commands: `approve`, `publish`, `restore`, `repo add`, `repo remove`, `backup prune`, `rm --without-backup`, `setup --update-sbx`, `setup approval-key`, `setup github-app`, `setup branch-protection`. Called without the owner presence step, they change nothing and exit with code 9.
+- **App key.** The app private key is a file encrypted with a passphrase. Each publish asks for the passphrase and then for Touch ID, gets an installation token for that repository only, and revokes the token when it ends. A token that could not be revoked expires within an hour (D-2).
+- Owner-only commands: `approve`, `publish`, `restore`, `repo add`, `repo remove`, `backup prune`, `rm --without-backup`, `setup --update-sbx`, `setup approval-key`, `setup github-app`, `setup branch-protection`. Called without the owner presence step, they change nothing and exit with code 9. That step is a signature with the approval key, so every one of them except `setup approval-key` needs the key to be set up first.
 
 Limits, stated plainly:
 
@@ -503,7 +515,7 @@ Limits, stated plainly:
 
 ### Setting up publishing
 
-The three steps are typed by the owner at a terminal. The first two are needed to publish; the third is optional.
+The three steps are typed by the owner at a terminal. The first two are needed to publish; the third is optional. The approval key is also what every other owner-only command asks for, such as `repo add` and `restore`, so it is set up first even where nothing is published.
 
 **Approval key.** `cabin1 setup approval-key` creates a Secure Enclave key that asks for Touch ID, with macOS's own `sc_auth` and `ssh-keygen`, and puts `approval-key` and `approval-key.pub` in the state folder. It never replaces an existing key.
 
@@ -565,10 +577,11 @@ A local, read-only web view of the same data is a later optional phase (section 
 
 1. Sign in with `sbx login` in your own terminal.
 2. Approve the global deny-all policy if sbx already has a different global policy.
-3. Create the cabin1 configuration and register approved repositories with `cabin1 repo add`.
-4. To publish: `cabin1 setup approval-key`, then `cabin1 setup github-app` (section 13). Branch protection with `cabin1 setup branch-protection` is optional. `setup` and `doctor` name each step that is still missing and its command; `doctor` uses no key and no passphrase.
-5. Optionally add the Claude Code permission rules.
-6. Run `cabin1 setup --json`, or let an agent run it.
+3. Create the approval key with `cabin1 setup approval-key` (section 13). Every other owner-only command needs it.
+4. Create the cabin1 configuration, if one is wanted, and register approved repositories with `cabin1 repo add`.
+5. To publish: `cabin1 setup github-app` (section 13). Branch protection with `cabin1 setup branch-protection` is optional. `setup` and `doctor` name each step that is still missing and its command; `doctor` uses no key and no passphrase.
+6. Optionally add the Claude Code permission rules.
+7. Run `cabin1 setup --json`, or let an agent run it.
 
 **Agents, setup:** `cabin1 doctor --json`, then `cabin1 setup --json` if anything is missing. If `doctor` reports that sbx is not signed in, stop and ask the owner to sign in.
 
@@ -597,22 +610,27 @@ If a job is `lost`, check the project files before running it again, because it 
 
 **Installed release (R-10).** `setup` installs `cabin1` and its data files (policy lists, limits, image pins) together as one release unit in a user directory, and records hashes of those files. The hash record is checked against the release in the repository, because an agent could otherwise change both the files and the record. `doctor` reports changed files. Owner configuration can only tighten defaults, except for the owner-controlled per-project list of extra install hosts (D-3).
 
-Planned repository layout (`integrations/`, `AGENT_GUIDE.md` and `tests/acceptance.sh` do not exist yet):
+Repository layout (`integrations/` is planned and does not exist yet):
 
 ~~~
 cabin1/
   README.md
   LICENSE
+  SECURITY.md            how to report a vulnerability
+  CONTRIBUTING.md        tests, code checks and rules for changes
   docs/
     DESIGN.md
     design-history.md    changes per revision
     AGENT_GUIDE.md
   bin/
-    cabin1               the command (Python 3.12, standard library)
+    cabin1               the command; it starts the package in lib/cabin1/
+  lib/
+    cabin1/              the Python package (Python 3.12, standard library)
   share/                 policy lists, limits, images.lock
   integrations/          optional extension points, off by default
   tests/
-    acceptance.sh
+    run.py               the test runner
+    acceptance.sh        calls run.py
 ~~~
 
 ### Troubleshooting: sign-in or network timeouts caused by proxy auto-discovery
@@ -765,35 +783,37 @@ Approval, publishing checks and owner-only cleanup are not deferred.
 
 ## 20. Open decisions
 
+The owner has decided all of these. They keep their IDs, which this document uses.
+
 | ID | Decision | Proposed default |
 | --- | --- | --- |
-| D-1 | Minimum sbx version | 0.57.0, the version verified in a trial |
-| D-2 | Where the GitHub App private key and approval key live | Approval on a presence-required security key; app key accessible only during owner-approved publish |
-| D-3 | Extra egress hosts beyond registries | None; if needed, an owner-controlled per-project list used only during installs |
-| D-4 | Release-age cooldown | 3 days |
-| D-5 | Resource limits and concurrent sandboxes | 2 CPUs, 4 GiB, at most 3 running sandboxes |
-| D-6 | Backup retention | Seed and last published state always; last 5 agent backups; last 5 automatic backups |
-| D-7 | Idle stop | Normally not needed: a sandbox stops when its last session ends. Stop any sandbox still running after 2 hours with no session or job |
+| D-1 | Minimum sbx version | **Resolved:** 0.57.0, the version verified in a trial |
+| D-2 | Where the GitHub App private key and approval key live | **Resolved:** the approval key is a Secure Enclave key that asks for Touch ID; the app key is a file encrypted with a passphrase, used only during a publish that the owner approves (section 13) |
+| D-3 | Extra egress hosts beyond registries | **Resolved:** none. If one is needed later: an owner-controlled per-project list used only during installs |
+| D-4 | Release-age cooldown | **Resolved:** 3 days |
+| D-5 | Resource limits and concurrent sandboxes | **Resolved:** 2 CPUs, 4 GiB, at most 3 running sandboxes |
+| D-6 | Backup retention | **Resolved:** seed and last published state always; last 5 agent backups; last 5 automatic backups |
+| D-7 | Idle stop | **Resolved:** normally not needed: a sandbox stops when its last session ends. Any sandbox still running after 2 hours with no session or job is stopped |
 | D-8 | Supported platforms | **Resolved:** macOS 14 or later on Apple silicon first; add Linux, Windows and other platforms only after testing. Docker Desktop is not required |
-| D-9 | Python versions other than 3.14 | Not supported by default; options are a different template or owner-approved downloads |
-| D-10 | Who signs published commits | The GitHub App, unless a repository requires the owner's own signature |
-| D-11 | sbx usage analytics (`telemetry.disabled`) | Owner's choice; cabin1 reports the current value and does not change it |
+| D-9 | Python versions other than 3.14 | **Resolved:** not supported. Options for later are a different template or owner-approved downloads |
+| D-10 | Who signs published commits | **Resolved:** the GitHub App. Signing by the owner, for a repository that requires it, is not built |
+| D-11 | sbx usage analytics (`telemetry.disabled`) | **Resolved:** the owner's choice; cabin1 does not change it. Reporting the current value is not built yet |
 | D-12 | Separate short-lived sandbox for installs | **Resolved:** used for every install (section 8) |
-| D-13 | Record of trial results | Keep trial notes outside the public repository, or add a sanitized `docs/trial.md` |
-| D-14 | Keep the host awake while a worker is active | Yes, until the work ends; can be turned off |
-| D-15 | Recovery points | When `exec`, `cp --in`, or a `run` or `install` job ends, if the last backup is more than 1 hour old and files changed |
-| D-16 | Protection against losing the host disk | Include the cabin1 state directory in the host's own backups; a second backup folder comes in a later phase |
-| D-17 | May agents restore a backup when the sandbox is missing, so nothing can be overwritten? | No; restore stays owner-only. Allowing it would let agents recover without waiting. |
+| D-13 | Record of trial results | **Resolved:** trial notes are kept out of the public repository, in a folder that Git ignores. A sanitized `docs/trial.md` stays possible |
+| D-14 | Keep the host awake while a worker is active | **Resolved:** yes, until the work ends; `"keep_awake": false` in `config.json` turns it off |
+| D-15 | Recovery points | **Resolved:** when `exec`, `cp --in`, or a `run` or `install` job ends, if the last backup is more than 1 hour old and files changed |
+| D-16 | Protection against losing the host disk | **Resolved:** the owner includes the cabin1 state directory in the host's own backups; a second backup folder comes in a later phase |
+| D-17 | May agents restore a backup when the sandbox is missing, so nothing can be overwritten? | **Resolved:** no; restore stays owner-only. Allowing it would let agents recover without waiting. |
 | D-18 | How agents add or update a dependency, which needs the network to choose versions | **Resolved:** `cabin1 install --update-lockfile` or `--upgrade NAME`, in an install sandbox and with the release-age cooldown (section 8) |
 
 ## Sources
 
 - Failure handling: Docker [troubleshooting](https://docs.docker.com/sandboxes-cli/troubleshooting/) and [CLI usage](https://docs.docker.com/sandboxes-cli/usage/); Python [`fcntl.flock`](https://docs.python.org/3/library/fcntl.html), [`os.replace` and `os.fsync`](https://docs.python.org/3/library/os.html), [`time.monotonic`](https://docs.python.org/3/library/time.html); GNU [tar exit codes](https://www.gnu.org/software/tar/manual/html_section/Synopsis.html); GitHub REST API for [references](https://docs.github.com/en/rest/git/refs) and [pull requests](https://docs.github.com/en/rest/pulls/pulls); Claude Code [command time limits](https://code.claude.com/docs/en/tools-reference); `caffeinate` and `clock_gettime` manual pages on macOS.
-- Docker Sandboxes documentation: [docs.docker.com/ai/sandboxes](https://docs.docker.com/ai/sandboxes/); `sbx` v0.57.0 `--help` output; release assets of [docker/sbx-releases](https://github.com/docker/sbx-releases).
+- Docker Sandboxes documentation: [docs.docker.com/sandboxes](https://docs.docker.com/sandboxes/); `sbx` v0.57.0 `--help` output; release assets of [docker/sbx-releases](https://github.com/docker/sbx-releases).
 - Docker Hardened Images: [sbx templates catalog](https://hub.docker.com/hardened-images/catalog/dhi/sbx-templates/guides).
 - cabin1 design reviews, which are not in this repository. IDs such as R-01 and N-01 refer to their findings.
 - Docker Sandboxes: [lifecycle](https://docs.docker.com/sandboxes/lifecycle/), [rule syntax](https://docs.docker.com/ai-governance/reference/network-rules/), [local network rules](https://docs.docker.com/ai-governance/local/network-rules/), [install](https://docs.docker.com/sandboxes-cli/install/).
-- GitHub: [pull request reviews](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/about-pull-request-reviews); [GitHub Apps](https://docs.github.com/en/apps).
+- GitHub: [pull request reviews](https://docs.github.com/en/pull-requests/reference/pull-request-reviews); [GitHub Apps](https://docs.github.com/en/apps).
 - Claude Code: [Configure permissions](https://code.claude.com/docs/en/permissions).
 - npm: [config](https://docs.npmjs.com/cli/v11/using-npm/config). [npm ci](https://docs.npmjs.com/cli/v11/commands/npm-ci/). uv: [settings](https://docs.astral.sh/uv/reference/settings/), [commands](https://docs.astral.sh/uv/reference/cli/). pip: [install](https://pip.pypa.io/en/stable/cli/pip_install/).
 - Git: [gitattributes](https://git-scm.com/docs/gitattributes), [git mktree](https://git-scm.com/docs/git-mktree).

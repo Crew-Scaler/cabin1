@@ -1,10 +1,25 @@
 ---
 created: 2026-12-30T05:24:44Z
-updated: 2027-01-01T13:25:00Z
+updated: 2027-01-01T14:03:58Z
 ---
 # Design history
 
 Changes to [DESIGN.md](DESIGN.md) per revision. This file starts with revision 11. Notes on earlier revisions are not in this repository.
+
+## Revision 20, 2027-01-01
+
+Asked for by the owner after a check of the documents against the code. The code already did all of this; no behaviour changed.
+
+| Change | Reason | Sections |
+| --- | --- | --- |
+| The approval key is named as a Secure Enclave key with Touch ID. Every owner-only command needs it, so it comes before `repo add` in the owner's steps, and Touch ID is a host requirement | The text still offered a FIDO2 key and listed the key as a step of publishing only | 3, 6, 13, 15 |
+| The app key is described as built: a file encrypted with a passphrase, and a token that is revoked when the publish ends | The text said that each use of the key needs the owner's presence, and that the token expires | 13 |
+| A table of the owner-only commands with their options, among them `repo add --branch` and `backup prune --keep`; the `excluded` key of `config.json` | These were in the code and in no document | 9, 10 |
+| The repository layout is the built one, with `lib/cabin1/`, `tests/run.py`, `SECURITY.md` and `CONTRIBUTING.md` | It still said that `AGENT_GUIDE.md` and `tests/acceptance.sh` do not exist | 15 |
+| The decisions taken at gate G0 are marked as resolved; D-11 says that reporting the analytics setting is not built | They still read as proposals | 20 |
+| Two addresses in the sources follow their redirects | Docker and GitHub moved the pages | Sources |
+
+No new acceptance tests.
 
 ## Revision 19, 2027-01-01
 

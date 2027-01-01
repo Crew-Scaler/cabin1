@@ -34,8 +34,8 @@ If `doctor` says `ok` is false and something is missing, run `cabin1 setup --jso
 `rm` backs the project up before it removes the sandbox. `cabin1 status --json` shows
 sandboxes and jobs and changes nothing.
 
-`create`, `install` and `submit` can take many minutes. If your tool limits how long a
-command may run, raise the limit.
+`create`, `seed`, `install`, `backup` and `submit` can take many minutes. If your tool
+limits how long a command may run, raise the limit.
 
 `NAME` is a repository that the owner approved with `cabin1 repo add`. If you get
 exit code 4 for it, ask the owner to add it.
@@ -49,6 +49,10 @@ exit code 4 for it, ask the owner to add it.
 | Its result | `cabin1 job --project P --id J [--wait S]` or `--list` |
 | A file in | `cabin1 cp --project P --in SRC --to DST` |
 | A file out | `cabin1 cp --project P --out PATH --to DST` |
+
+`job --wait S` waits at most 90 seconds; repeat it for a longer job. When a project is
+busy, a command waits 10 seconds before it ends with exit code 5; `--wait S` changes
+that.
 
 `cp` reads and writes only the project's staging folder on the host,
 `~/.local/state/cabin1/projects/P/staging`. Both paths are relative: to that folder on
